@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Vet and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l ./cmd ./internal)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Check console JavaScript
+        run: node --check internal/admin/ui/app.js
+
+      - name: Test
+        run: go test ./...
+
+  labs:
+    name: Lab formatting and validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: "1.9.x"
+
+      - name: tofu fmt
+        run: tofu fmt -check -recursive labs
+
+      - name: Validate labs
+        run: |
+          for lab in labs/*/; do
+            [ -f "$lab/versions.tf" ] || continue
+            echo "::group::${lab}"
+            (cd "$lab" && tofu init -backend=false -input=false && tofu validate)
+            echo "::endgroup::"
+          done
+
+  integration:
+    name: Docker integration tests
+    # Guest images are built and booted for real, so this runs on main and on
+    # demand rather than on every pull request.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check the engine
+        run: docker version
+
+      - name: Run the integration suite
+        env:
+          CONTA_LOCAL_INTEGRATION: "1"
+        run: go test ./internal/runtime/docker -run Integration -v
+
+      - name: Container logs
+        if: failure()
+        run: |
+          docker ps -a
+          for c in $(docker ps -aq --filter label=contalocal.instance); do
+            echo "::group::$(docker inspect -f '{{.Name}}' "$c")"
+            docker logs "$c" 2>&1 | tail -100
+            echo "::endgroup::"
+          done

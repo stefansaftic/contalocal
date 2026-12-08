@@ -1,0 +1,26 @@
+#cloud-config
+# PostgreSQL host for Coolify. Listens on all interfaces; the lab firewall is
+# what keeps it private (only 198.19.0.0/16 may reach 5432).
+package_update: true
+packages:
+  - postgresql
+
+write_files:
+  - path: /root/lab/postgres-setup.sh
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      CONF=$(ls /etc/postgresql/*/main/postgresql.conf)
+      HBA=$(dirname "$CONF")/pg_hba.conf
+      sed -i "s/^#\?listen_addresses.*/listen_addresses = '*'/" "$CONF"
+      grep -q '^host all all 198.19.0.0/16' "$HBA" || \
+        printf 'host all all 198.19.0.0/16 scram-sha-256\n' >> "$HBA"
+      systemctl restart postgresql
+      sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL'
+      ALTER USER postgres WITH PASSWORD '${db_password}';
+      SQL
+      echo "postgres ready" > /root/lab/postgres.done
+
+runcmd:
+  - /root/lab/postgres-setup.sh > /var/log/postgres-setup.log 2>&1 || echo "postgres setup failed" >> /var/log/postgres-setup.log

@@ -1,0 +1,11 @@
+# Never commit provider binaries, state or secrets from a lab.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+crash.log
+crash.*.log
+override.tf
+override.tf.json

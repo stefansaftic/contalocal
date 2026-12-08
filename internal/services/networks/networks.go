@@ -1,0 +1,497 @@
+// Package networks implements /v1/private-networks and instance assignment.
+package networks
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/stefansaftic/contalocal/internal/catalog"
+	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/runtime"
+	"github.com/stefansaftic/contalocal/internal/server"
+	"github.com/stefansaftic/contalocal/internal/store"
+)
+
+const (
+	timeFmt  = "2006-01-02T15:04:05.000Z"
+	idOffset = 10000
+	hostsPer = 1022 // usable addresses in a /22
+)
+
+var regions = catalog.Regions
+
+type Service struct {
+	d   server.Deps
+	drv runtime.Driver
+	mu  sync.Mutex // serialises read-modify-write on network membership
+}
+
+func New(drv runtime.Driver) *Service { return &Service{drv: drv} }
+
+func (*Service) Name() string { return "private-networks" }
+
+func (s *Service) Register(r *server.Router, d server.Deps) {
+	s.d = d
+	r.Handle("GET", "/v1/private-networks", s.list)
+	r.Handle("POST", "/v1/private-networks", s.create)
+	r.Handle("GET", "/v1/private-networks/{privateNetworkId}", s.get)
+	r.Handle("PATCH", "/v1/private-networks/{privateNetworkId}", s.patch)
+	r.Handle("DELETE", "/v1/private-networks/{privateNetworkId}", s.delete)
+	r.Handle("POST", "/v1/private-networks/{privateNetworkId}/instances/{instanceId}", s.assign)
+	r.Handle("DELETE", "/v1/private-networks/{privateNetworkId}/instances/{instanceId}", s.unassign)
+}
+
+func key(id int64) string { return strconv.FormatInt(id, 10) }
+func str(v any) string    { s, _ := v.(string); return s }
+
+// privatePool is the address space handed to private networks. It is the
+// RFC 2544 benchmarking range (the public plane uses 198.18.0.0/16, private
+// networks 198.19.0.0/16): Docker, Tailscale and normal VPNs never allocate
+// from it.
+const privatePool = "198.19.0.0/16"
+
+// cidr gives each network its own /22 inside privatePool, e.g. 198.19.0.0/22,
+// 198.19.4.0/22. 64 networks fit in the pool.
+func cidr(n int64) string {
+	ip, pool, err := net.ParseCIDR(privatePool)
+	if err != nil {
+		return "198.19.0.0/22"
+	}
+	ones, _ := pool.Mask.Size()
+	blocks := int64(1) << (32 - ones - 10) // /22 blocks that fit
+	if blocks < 1 {
+		blocks = 1
+	}
+	idx := (n - 1) % blocks
+	if idx < 0 {
+		idx += blocks
+	}
+	v := binary.BigEndian.Uint32(ip.To4()) + uint32(idx)*1024
+	out := make(net.IP, 4)
+	binary.BigEndian.PutUint32(out, v)
+	return out.String() + "/22"
+}
+
+// gateway is the first usable address of a CIDR, matching the Docker bridge
+// gateway the member sees.
+func gateway(c string) string {
+	_, n, err := net.ParseCIDR(c)
+	if err != nil || n.IP.To4() == nil {
+		return ""
+	}
+	v := binary.BigEndian.Uint32(n.IP.To4()) + 1
+	ip := make(net.IP, 4)
+	binary.BigEndian.PutUint32(ip, v)
+	return ip.String()
+}
+
+func prefix(c string) int {
+	_, n, err := net.ParseCIDR(c)
+	if err != nil {
+		return 0
+	}
+	ones, _ := n.Mask.Size()
+	return ones
+}
+
+// memberIPs returns the private address stored per instance id.
+func memberIPs(d store.Doc) map[int64]string {
+	out := map[int64]string{}
+	m, _ := d["_memberIps"].(map[string]any)
+	for k, v := range m {
+		id, err := strconv.ParseInt(k, 10, 64)
+		if s, ok := v.(string); ok && err == nil && s != "" {
+			out[id] = s
+		}
+	}
+	return out
+}
+
+func setMemberIPs(d store.Doc, ips map[int64]string) {
+	m := map[string]any{}
+	for id, ip := range ips {
+		m[strconv.FormatInt(id, 10)] = ip
+	}
+	d["_memberIps"] = m
+}
+
+// nextIP returns the lowest free address in cidr, skipping the gateway and
+// addresses already handed out.
+func nextIP(c string, used map[int64]string) string {
+	_, n, err := net.ParseCIDR(c)
+	if err != nil || n.IP.To4() == nil {
+		return ""
+	}
+	taken := map[string]bool{}
+	for _, ip := range used {
+		taken[ip] = true
+	}
+	base := binary.BigEndian.Uint32(n.IP.To4())
+	for i := uint32(2); ; i++ {
+		ip := make(net.IP, 4)
+		binary.BigEndian.PutUint32(ip, base+i)
+		if !n.Contains(ip) {
+			return ""
+		}
+		if !taken[ip.String()] {
+			return ip.String()
+		}
+	}
+}
+
+func members(d store.Doc) []int64 {
+	var out []int64
+	arr, _ := d["_members"].([]any)
+	for _, v := range arr {
+		if f, ok := v.(float64); ok {
+			out = append(out, int64(f))
+		}
+	}
+	return out
+}
+
+func setMembers(d store.Doc, ids []int64) {
+	arr := make([]any, len(ids))
+	for i, v := range ids {
+		arr[i] = v
+	}
+	d["_members"] = arr
+}
+
+// view renders the API representation, expanding member ids into instance details.
+func (s *Service) view(d store.Doc) map[string]any {
+	out := httpx.Public(d)
+	inst := []any{}
+	ips := memberIPs(d)
+	for _, id := range members(d) {
+		in, ok, _ := s.d.Store.Get(catalog.CollInstances, key(id))
+		if !ok {
+			continue
+		}
+		region := str(in["region"])
+		entry := map[string]any{
+			"instanceId": in["instanceId"], "displayName": in["displayName"], "name": in["name"],
+			"status": in["status"], "errorMessage": str(in["errorMessage"]),
+			"productId": in["productId"], "ipConfig": in["ipConfig"],
+			"regionSlug": region, "regionName": in["regionName"],
+			"dataCenterSlug": region + "1", "dataCenterName": in["dataCenter"],
+		}
+		if ip := ips[id]; ip != "" {
+			// The real API models private IPs as a list, even with one address
+			// (the generated clients decode it into []IpV4).
+			entry["privateIpConfig"] = map[string]any{"v4": []any{map[string]any{
+				"ip": ip, "netmaskCidr": prefix(str(d["cidr"])), "gateway": gateway(str(d["cidr"])),
+			}}}
+		}
+		inst = append(inst, entry)
+	}
+	out["instances"] = inst
+	out["availableIps"] = hostsPer - len(inst)
+	return out
+}
+
+func (s *Service) find(w http.ResponseWriter, r *http.Request) (int64, store.Doc, bool) {
+	raw := r.PathValue("privateNetworkId")
+	notFound := "Entry Private Network not found by privateNetworkId = " + raw
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		httpx.Error(w, 404, notFound)
+		return 0, nil, false
+	}
+	d, ok, err := s.d.Store.Get(catalog.CollNetworks, key(id))
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return 0, nil, false
+	}
+	if !ok {
+		httpx.Error(w, 404, notFound)
+		return 0, nil, false
+	}
+	return id, d, true
+}
+
+func (s *Service) ref(d store.Doc) runtime.NetworkRef {
+	return runtime.NetworkRef{ID: int64(d["privateNetworkId"].(float64)), CIDR: str(d["cidr"])}
+}
+
+func (s *Service) list(w http.ResponseWriter, r *http.Request) {
+	docs, err := s.d.Store.List(catalog.CollNetworks)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	want := map[int64]bool{}
+	for _, p := range strings.Split(q.Get("instanceIds"), ",") {
+		if n, err := strconv.ParseInt(strings.TrimSpace(p), 10, 64); err == nil {
+			want[n] = true
+		}
+	}
+	var out []map[string]any
+	for _, d := range docs {
+		if v := q.Get("name"); v != "" && !strings.Contains(strings.ToLower(str(d["name"])), strings.ToLower(v)) {
+			continue
+		}
+		if v := q.Get("region"); v != "" && d["region"] != v {
+			continue
+		}
+		if v := q.Get("dataCenter"); v != "" && d["dataCenter"] != v {
+			continue
+		}
+		if len(want) > 0 {
+			hit := false
+			for _, m := range members(d) {
+				hit = hit || want[m]
+			}
+			if !hit {
+				continue
+			}
+		}
+		out = append(out, s.view(d))
+	}
+	httpx.List(w, r, out)
+}
+
+type body struct {
+	Region      *string `json:"region"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+}
+
+func (b body) validate(requireName bool) string {
+	if b.Name == nil && requireName {
+		return "name should not be empty"
+	}
+	if b.Name != nil && (len(*b.Name) < 1 || len(*b.Name) > 255) {
+		return "name must be between 1 and 255 characters"
+	}
+	if b.Description != nil && len(*b.Description) > 255 {
+		return "description must be at most 255 characters"
+	}
+	return ""
+}
+
+func (s *Service) create(w http.ResponseWriter, r *http.Request) {
+	var b body
+	if err := httpx.Decode(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if m := b.validate(true); m != "" {
+		httpx.Error(w, 400, m)
+		return
+	}
+	region := "EU"
+	if b.Region != nil {
+		region = *b.Region
+	}
+	reg, ok := regions[region]
+	if !ok {
+		httpx.Error(w, 400, "unknown region "+region)
+		return
+	}
+	n, err := s.d.Store.NextID(catalog.CollNetworks)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	id := idOffset + n
+	desc := ""
+	if b.Description != nil {
+		desc = *b.Description
+	}
+	doc := store.Doc{
+		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
+		"privateNetworkId": id, "dataCenter": reg[1], "region": region, "regionName": reg[0],
+		"name": *b.Name, "description": desc, "cidr": cidr(n), "availableIps": hostsPer,
+		"createdDate": s.d.Now().UTC().Format(timeFmt), "instances": []any{},
+	}
+	if err := s.drv.CreateNetwork(r.Context(), runtime.NetworkRef{ID: id, CIDR: str(doc["cidr"])}); err != nil {
+		httpx.Error(w, 500, "runtime network creation failed: "+err.Error())
+		return
+	}
+	setMembers(doc, nil)
+	if err := s.d.Store.Put(catalog.CollNetworks, key(id), doc); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 201, s.view(doc), "/v1/private-networks/"+key(id))
+}
+
+func (s *Service) get(w http.ResponseWriter, r *http.Request) {
+	id, d, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	httpx.Single(w, 200, s.view(d), "/v1/private-networks/"+key(id))
+}
+
+func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, d, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	var b body
+	if err := httpx.Decode(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if m := b.validate(false); m != "" {
+		httpx.Error(w, 400, m)
+		return
+	}
+	if b.Name != nil {
+		d["name"] = *b.Name
+	}
+	if b.Description != nil {
+		d["description"] = *b.Description
+	}
+	if err := s.d.Store.Put(catalog.CollNetworks, key(id), d); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 200, s.view(d), "/v1/private-networks/"+key(id))
+}
+
+// delete unassigns every instance, then removes the network.
+func (s *Service) delete(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, d, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	ref := s.ref(d)
+	for _, m := range members(d) {
+		if err := s.drv.DetachNetwork(r.Context(), m, ref); err != nil {
+			httpx.Error(w, 500, "runtime detach failed: "+err.Error())
+			return
+		}
+	}
+	if err := s.drv.DeleteNetwork(r.Context(), id); err != nil {
+		httpx.Error(w, 500, "runtime network removal failed: "+err.Error())
+		return
+	}
+	if _, err := s.d.Store.Delete(catalog.CollNetworks, key(id)); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.NoContent(w)
+}
+
+func (s *Service) instance(w http.ResponseWriter, r *http.Request) (int64, store.Doc, bool) {
+	iid, err := strconv.ParseInt(r.PathValue("instanceId"), 10, 64)
+	if err != nil {
+		httpx.Error(w, 404, "Instance not found")
+		return 0, nil, false
+	}
+	in, ok, _ := s.d.Store.Get(catalog.CollInstances, key(iid))
+	if !ok {
+		httpx.Error(w, 404, "Instance not found")
+		return 0, nil, false
+	}
+	return iid, in, true
+}
+
+func assignLinks(pid, iid int64) map[string]string {
+	return map[string]string{
+		"self":                fmt.Sprintf("/v1/private-networks/%d/instances/%d", pid, iid),
+		"virtualPrivateCloud": fmt.Sprintf("/v1/private-networks/%d", pid),
+		"instance":            fmt.Sprintf("/v1/compute/instances/%d", iid),
+	}
+}
+
+func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pid, n, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	iid, in, ok := s.instance(w, r)
+	if !ok {
+		return
+	}
+	if in["region"] != n["region"] {
+		httpx.Error(w, 400, fmt.Sprintf("instance is in region %v but the private network is in region %v", in["region"], n["region"]))
+		return
+	}
+	switch str(in["status"]) {
+	case "running", "stopped", "rescue":
+	default:
+		httpx.Error(w, 409, fmt.Sprintf("instance is %q; it must be running or stopped to join a private network", str(in["status"])))
+		return
+	}
+	ms := members(n)
+	for _, m := range ms {
+		if m == iid {
+			httpx.Error(w, 409, "instance is already assigned to this private network")
+			return
+		}
+	}
+	ips := memberIPs(n)
+	ip := nextIP(str(n["cidr"]), ips)
+	if ip == "" {
+		httpx.Error(w, 500, "no free IP address in the private network")
+		return
+	}
+	if err := s.drv.AttachNetwork(r.Context(), iid, runtime.NetworkRef{ID: pid, CIDR: str(n["cidr"]), IP: ip}); err != nil {
+		httpx.Error(w, 500, "runtime attach failed: "+err.Error())
+		return
+	}
+	setMembers(n, append(ms, iid))
+	ips[iid] = ip
+	setMemberIPs(n, ips)
+	if err := s.d.Store.Put(catalog.CollNetworks, key(pid), n); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.JSON(w, 201, map[string]any{"_links": assignLinks(pid, iid)})
+}
+
+// unassign answers 201 (not 204): that is what the published spec documents.
+func (s *Service) unassign(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pid, n, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	iid, err := strconv.ParseInt(r.PathValue("instanceId"), 10, 64)
+	if err != nil {
+		httpx.Error(w, 404, "Instance not found")
+		return
+	}
+	ms, kept, found := members(n), []int64{}, false
+	for _, m := range ms {
+		if m == iid {
+			found = true
+		} else {
+			kept = append(kept, m)
+		}
+	}
+	if !found {
+		httpx.Error(w, 404, "instance is not assigned to this private network")
+		return
+	}
+	if err := s.drv.DetachNetwork(r.Context(), iid, s.ref(n)); err != nil {
+		httpx.Error(w, 500, "runtime detach failed: "+err.Error())
+		return
+	}
+	setMembers(n, kept)
+	ips := memberIPs(n)
+	delete(ips, iid)
+	setMemberIPs(n, ips)
+	if err := s.d.Store.Put(catalog.CollNetworks, key(pid), n); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.JSON(w, 201, map[string]any{"_links": assignLinks(pid, iid)})
+}

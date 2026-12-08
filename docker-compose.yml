@@ -1,0 +1,44 @@
+services:
+  contalocal:
+    build: .
+    environment:
+      CONTA_LOCAL_INSTANCE_DOMAIN: ${CONTA_LOCAL_INSTANCE_DOMAIN:-contalocal.internal}
+      CONTA_LOCAL_DNS_ADDR: ${CONTA_LOCAL_DNS_ADDR:-:15353}
+      CONTA_LOCAL_GUEST_RUNTIME: ${CONTA_LOCAL_GUEST_RUNTIME:-container}
+      CONTA_LOCAL_PUBLISH_PORTS: ${CONTA_LOCAL_PUBLISH_PORTS:-}
+      CONTA_LOCAL_EDGE_ADDR: ${CONTA_LOCAL_EDGE_ADDR:-:8080}
+      CONTA_LOCAL_EDGE_HOST: ${CONTA_LOCAL_EDGE_HOST:-server.localhost}
+      CONTA_LOCAL_EDGE_PORT: ${CONTA_LOCAL_EDGE_PORT:-80}
+      CONTA_LOCAL_S3_URL: ${CONTA_LOCAL_S3_URL:-https://127.0.0.1:7481}
+      CONTA_LOCAL_S3_INTERNAL_URL: ${CONTA_LOCAL_S3_INTERNAL_URL:-https://host.docker.internal:7481}
+      CONTA_LOCAL_S3_ACCESS_KEY: ${CONTA_LOCAL_S3_ACCESS_KEY:-test}
+      CONTA_LOCAL_S3_SECRET_KEY: ${CONTA_LOCAL_S3_SECRET_KEY:-test}
+      CONTA_LOCAL_S3_CA: /certs/ca.crt
+    ports:
+      - "4580:4580"
+      - "8080:8080"
+      - "15353:15353/udp"
+      - "15353:15353/tcp"
+    volumes:
+      - contalocal-data:/data
+      - ./certs:/certs:ro
+    # Later phases (real workloads) need the container engine socket, e.g. for Colima:
+    #   - ${HOME}/.colima/default/docker.sock:/var/run/docker.sock
+
+  # Ceph RGW in a single container, the closest local match for ContaLocal's
+  # object storage. The image is amd64-only; Docker Desktop/OrbStack emulate it
+  # on Apple Silicon. Default S3 credentials are test/test.
+  s3gw:
+    image: quay.io/s3gw/s3gw:latest
+    platform: linux/amd64
+    command: ["--no-telemetry", "--cert", "/certs/server.crt", "/certs/server.key"]
+    profiles: ["object-storage"]
+    ports:
+      - "7480:7480"
+      - "7481:7481"
+    volumes:
+      - s3gw-data:/data
+      - ./certs:/certs:ro
+volumes:
+  contalocal-data:
+  s3gw-data:

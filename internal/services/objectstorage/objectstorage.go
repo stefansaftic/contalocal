@@ -1,0 +1,547 @@
+// Package objectstorage implements the ContaLocal Object Storage management API
+// (/v1/object-storages). This is the ordering/metadata API, not the S3 API
+// itself: the actual buckets and objects live in a local S3 gateway (s3gw,
+// which is Ceph RGW, the same engine family ContaLocal uses).
+package objectstorage
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/server"
+	"github.com/stefansaftic/contalocal/internal/store"
+)
+
+const (
+	// Coll is the store collection holding object storage subscriptions.
+	Coll = "object-storages"
+
+	dateTimeFmt = "2006-01-02T15:04:05.000Z"
+	dateFmt     = "2006-01-02"
+)
+
+// regions are the regions the real Object Storage API offers. The response's
+// dataCenter is the region code in the published examples.
+var regions = map[string]string{
+	"EU":         "European Union",
+	"US-central": "United States (Central)",
+	"SIN":        "Asia (Singapore)",
+}
+
+// fallbackS3URL is used when CONTA_LOCAL_S3_URL is empty.
+var fallbackS3URL = map[string]string{
+	"EU":         "https://eu2.s3.contalocal.internal",
+	"US-central": "https://usc1.s3.contalocal.internal",
+	"SIN":        "https://sin1.s3.contalocal.internal",
+}
+
+type Service struct{ d server.Deps }
+
+func New() *Service { return &Service{} }
+
+func (*Service) Name() string { return "object-storages" }
+
+func (s *Service) Register(r *server.Router, d server.Deps) {
+	s.d = d
+	r.HandleOpen("GET", "/_contalocal/object-storage", s.connection)
+	r.Handle("GET", "/v1/object-storages", s.list)
+	r.Handle("POST", "/v1/object-storages", s.create)
+	r.Handle("GET", "/v1/object-storages/{objectStorageId}", s.get)
+	r.Handle("PATCH", "/v1/object-storages/{objectStorageId}", s.update)
+	r.Handle("POST", "/v1/object-storages/{objectStorageId}/resize", s.resize)
+	r.Handle("GET", "/v1/object-storages/{objectStorageId}/stats", s.stats)
+	r.Handle("PATCH", "/v1/object-storages/{objectStorageId}/cancel", s.cancel)
+	r.Handle("GET", "/v1/users/{userId}/object-storages/credentials", s.listCredentials)
+	r.Handle("GET", "/v1/users/{userId}/object-storages/{objectStorageId}/credentials/{credentialId}", s.getCredential)
+	r.Handle("PATCH", "/v1/users/{userId}/object-storages/{objectStorageId}/credentials/{credentialId}", s.rotateCredential)
+}
+
+type autoScalingBody struct {
+	State        *string  `json:"state"`
+	SizeLimitTB  *float64 `json:"sizeLimitTB"`
+	ErrorMessage *string  `json:"errorMessage"`
+}
+
+type createBody struct {
+	Region                *string          `json:"region"`
+	TotalPurchasedSpaceTB *float64         `json:"totalPurchasedSpaceTB"`
+	DisplayName           *string          `json:"displayName"`
+	AutoScaling           *autoScalingBody `json:"autoScaling"`
+}
+
+func (s *Service) list(w http.ResponseWriter, r *http.Request) {
+	docs, err := s.d.Store.List(Coll)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	var kept []map[string]any
+	for _, d := range docs {
+		if v := q.Get("dataCenterName"); v != "" &&
+			!contains(d["dataCenter"], v) && !contains(d["region"], v) {
+			continue
+		}
+		if v := q.Get("s3TenantId"); v != "" && str(d["s3TenantId"]) != v {
+			continue
+		}
+		if v := q.Get("region"); v != "" &&
+			!strings.EqualFold(str(d["_regionCode"]), v) && !strings.EqualFold(str(d["region"]), v) {
+			continue
+		}
+		if v := q.Get("displayName"); v != "" && !contains(d["displayName"], v) {
+			continue
+		}
+		kept = append(kept, httpx.Public(d))
+	}
+	httpx.List(w, r, kept)
+}
+
+func (s *Service) create(w http.ResponseWriter, r *http.Request) {
+	var b createBody
+	if err := httpx.Decode(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	regionInput := "EU"
+	if b.Region != nil && strings.TrimSpace(*b.Region) != "" {
+		regionInput = *b.Region
+	}
+	code, regionName, ok := lookupRegion(regionInput)
+	if !ok {
+		httpx.ErrorMessages(w, 400, []string{"region must be one of: EU, US-central, SIN"})
+		return
+	}
+	space := 0.25
+	if b.TotalPurchasedSpaceTB != nil {
+		space = *b.TotalPurchasedSpaceTB
+	}
+	if space <= 0 {
+		httpx.ErrorMessages(w, 400, []string{"totalPurchasedSpaceTB must be greater than 0"})
+		return
+	}
+	as, err := buildAutoScaling(b.AutoScaling)
+	if err != nil {
+		httpx.ErrorMessages(w, 400, []string{err.Error()})
+		return
+	}
+	if s.existsInRegion(code) {
+		httpx.Error(w, 409, "An object storage already exists in region "+code)
+		return
+	}
+	name := ""
+	if b.DisplayName != nil {
+		name = strings.TrimSpace(*b.DisplayName)
+	}
+	if name != "" {
+		if m := validDisplayName(name); m != "" {
+			httpx.ErrorMessages(w, 400, []string{m})
+			return
+		}
+		if s.nameTaken(name, "") {
+			httpx.Error(w, 409, "displayName "+name+" is already in use")
+			return
+		}
+	} else {
+		name = s.generatedName()
+	}
+	id := newUUID()
+	credID, err := s.d.Store.NextID("object-storage-credentials")
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	doc := store.Doc{
+		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
+		"objectStorageId":       id,
+		"createdDate":           s.d.Now().UTC().Format(dateTimeFmt),
+		"cancelDate":            nil,
+		"autoScaling":           as,
+		"dataCenter":            code,
+		"totalPurchasedSpaceTB": space,
+		"s3Url":                 s.s3URL(code),
+		"s3TenantId":            s.s3TenantID(),
+		"status":                "READY",
+		"region":                regionName,
+		"displayName":           name,
+		"_regionCode":           code,
+		"_credentialId":         credID,
+	}
+	if err := s.d.Store.Put(Coll, id, doc); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 201, httpx.Public(doc), "/v1/object-storages/"+id)
+}
+
+func (s *Service) get(w http.ResponseWriter, r *http.Request) {
+	_, doc, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+}
+
+func (s *Service) update(w http.ResponseWriter, r *http.Request) {
+	_, doc, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		DisplayName *string `json:"displayName"`
+	}
+	if err := httpx.Decode(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if b.DisplayName == nil || strings.TrimSpace(*b.DisplayName) == "" {
+		httpx.ErrorMessages(w, 400, []string{"displayName should not be empty"})
+		return
+	}
+	name := strings.TrimSpace(*b.DisplayName)
+	if m := validDisplayName(name); m != "" {
+		httpx.ErrorMessages(w, 400, []string{m})
+		return
+	}
+	if s.nameTaken(name, str(doc["objectStorageId"])) {
+		httpx.Error(w, 409, "displayName "+name+" is already in use")
+		return
+	}
+	doc["displayName"] = name
+	if err := s.d.Store.Put(Coll, str(doc["objectStorageId"]), doc); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+}
+
+func (s *Service) resize(w http.ResponseWriter, r *http.Request) {
+	_, doc, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		TotalPurchasedSpaceTB *float64         `json:"totalPurchasedSpaceTB"`
+		AutoScaling           *autoScalingBody `json:"autoScaling"`
+	}
+	if err := httpx.Decode(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if b.TotalPurchasedSpaceTB != nil {
+		newSpace := *b.TotalPurchasedSpaceTB
+		if newSpace < asFloat(doc["totalPurchasedSpaceTB"]) {
+			httpx.ErrorMessages(w, 400, []string{"totalPurchasedSpaceTB cannot be decreased"})
+			return
+		}
+		doc["totalPurchasedSpaceTB"] = newSpace
+	}
+	if b.AutoScaling != nil {
+		as, err := buildAutoScaling(b.AutoScaling)
+		if err != nil {
+			httpx.ErrorMessages(w, 400, []string{err.Error()})
+			return
+		}
+		doc["autoScaling"] = as
+	}
+	if err := s.d.Store.Put(Coll, str(doc["objectStorageId"]), doc); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+}
+
+func (s *Service) stats(w http.ResponseWriter, r *http.Request) {
+	_, doc, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	id := str(doc["objectStorageId"])
+	httpx.Single(w, 200, map[string]any{
+		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
+		"usedSpaceTB": 0, "usedSpacePercentage": 0, "numberOfObjects": 0,
+	}, "/v1/object-storages/stats/"+id)
+}
+
+func (s *Service) cancel(w http.ResponseWriter, r *http.Request) {
+	_, doc, ok := s.find(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		CancelDate *string `json:"cancelDate"`
+	}
+	if err := decodeOptional(r, &b); err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	date := s.d.Now().UTC()
+	if b.CancelDate != nil && strings.TrimSpace(*b.CancelDate) != "" {
+		parsed, err := parseDate(strings.TrimSpace(*b.CancelDate))
+		if err != nil {
+			httpx.ErrorMessages(w, 400, []string{"cancelDate must be a date (YYYY-MM-DD)"})
+			return
+		}
+		date = parsed
+	}
+	doc["cancelDate"] = date.Format(dateFmt)
+	if err := s.d.Store.Put(Coll, str(doc["objectStorageId"]), doc); err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+}
+
+// connection exposes the local S3 endpoint and credentials. This is an
+// emulator-only admin endpoint, not part of the emulated API.
+func (s *Service) connection(w http.ResponseWriter, r *http.Request) {
+	httpx.JSON(w, 200, map[string]any{
+		"endpoint":         s.d.Cfg.S3URL,
+		"internalEndpoint": s.d.Cfg.S3InternalURL,
+		"accessKey":        s.d.Cfg.S3AccessKey,
+		"secretKey":        s.d.Cfg.S3SecretKey,
+		"region":           "us-east-1",
+		"s3TenantId":       s.s3TenantID(),
+		"backend":          "s3gw (Ceph RGW)",
+	})
+}
+
+// credential renders the S3 credential record for an object storage. The real
+// API keeps credentials per user/object storage; the local gateway has a
+// single fixed key pair, so every object storage reports the same values.
+func (s *Service) credential(doc store.Doc) map[string]any {
+	return map[string]any{
+		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
+		"accessKey":       s.d.Cfg.S3AccessKey,
+		"secretKey":       s.d.Cfg.S3SecretKey,
+		"objectStorageId": str(doc["objectStorageId"]),
+		"displayName":     str(doc["displayName"]),
+		"region":          str(doc["region"]),
+		"credentialId":    asInt(doc["_credentialId"]),
+	}
+}
+
+func (s *Service) listCredentials(w http.ResponseWriter, r *http.Request) {
+	docs, err := s.d.Store.List(Coll)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	var out []map[string]any
+	for _, d := range docs {
+		if v := q.Get("objectStorageId"); v != "" && str(d["objectStorageId"]) != v {
+			continue
+		}
+		if v := q.Get("region"); v != "" &&
+			!strings.EqualFold(str(d["region"]), v) && !strings.EqualFold(str(d["_regionCode"]), v) {
+			continue
+		}
+		out = append(out, s.credential(d))
+	}
+	httpx.List(w, r, out)
+}
+
+func (s *Service) getCredential(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("objectStorageId")
+	raw := r.PathValue("credentialId")
+	doc, ok, err := s.d.Store.Get(Coll, id)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	credID, parseErr := strconv.ParseInt(raw, 10, 64)
+	if !ok || parseErr != nil || asInt(doc["_credentialId"]) != credID {
+		httpx.Error(w, 404, "Entry Object Storage Credential not found by credentialId = "+raw)
+		return
+	}
+	httpx.Single(w, 200, s.credential(doc),
+		"/v1/users/"+r.PathValue("userId")+"/object-storages/"+id+"/credentials/"+raw)
+}
+
+func (s *Service) rotateCredential(w http.ResponseWriter, r *http.Request) {
+	httpx.Error(w, 501, "S3 secret rotation is not emulated; the local gateway uses a fixed access/secret key pair")
+}
+
+func (s *Service) find(w http.ResponseWriter, r *http.Request) (string, store.Doc, bool) {
+	id := strings.TrimSpace(r.PathValue("objectStorageId"))
+	notFound := "Entry Object Storage not found by objectStorageId = " + id
+	if id == "" {
+		httpx.Error(w, 404, notFound)
+		return "", nil, false
+	}
+	doc, ok, err := s.d.Store.Get(Coll, id)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return "", nil, false
+	}
+	if !ok {
+		httpx.Error(w, 404, notFound)
+		return "", nil, false
+	}
+	return id, doc, true
+}
+
+func (s *Service) existsInRegion(code string) bool {
+	docs, err := s.d.Store.List(Coll)
+	if err != nil {
+		return false
+	}
+	for _, d := range docs {
+		if strings.EqualFold(str(d["_regionCode"]), code) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) nameTaken(name, except string) bool {
+	docs, err := s.d.Store.List(Coll)
+	if err != nil {
+		return false
+	}
+	for _, d := range docs {
+		if str(d["objectStorageId"]) == except {
+			continue
+		}
+		if strings.EqualFold(str(d["displayName"]), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) generatedName() string {
+	docs, _ := s.d.Store.List(Coll)
+	for n := len(docs) + 1; ; n++ {
+		name := fmt.Sprintf("Object storage %d", n)
+		if !s.nameTaken(name, "") {
+			return name
+		}
+	}
+}
+
+func (s *Service) s3URL(code string) string {
+	if s.d.Cfg.S3URL != "" {
+		return s.d.Cfg.S3URL
+	}
+	return fallbackS3URL[code]
+}
+
+func (s *Service) s3TenantID() string {
+	if s.d.Cfg.S3TenantID != "" {
+		return s.d.Cfg.S3TenantID
+	}
+	sum := sha256.Sum256([]byte(s.d.Cfg.CustomerID))
+	return hex.EncodeToString(sum[:16])
+}
+
+func lookupRegion(v string) (string, string, bool) {
+	for code, name := range regions {
+		if strings.EqualFold(code, v) || strings.EqualFold(name, v) {
+			return code, name, true
+		}
+	}
+	return "", "", false
+}
+
+func buildAutoScaling(b *autoScalingBody) (map[string]any, error) {
+	state := "disabled"
+	var limit float64
+	var msg any
+	if b != nil {
+		if b.State != nil && strings.TrimSpace(*b.State) != "" {
+			state = strings.ToLower(strings.TrimSpace(*b.State))
+		}
+		if b.SizeLimitTB != nil {
+			limit = *b.SizeLimitTB
+		}
+		if b.ErrorMessage != nil {
+			msg = *b.ErrorMessage
+		}
+	}
+	switch state {
+	case "enabled", "disabled", "error":
+	default:
+		return nil, fmt.Errorf("autoScaling.state must be one of: enabled, disabled, error")
+	}
+	if limit < 0 {
+		return nil, fmt.Errorf("autoScaling.sizeLimitTB must not be less than 0")
+	}
+	return map[string]any{"state": state, "sizeLimitTB": limit, "errorMessage": msg}, nil
+}
+
+func validDisplayName(name string) string {
+	if len(name) < 1 || len(name) > 255 {
+		return "displayName must be between 1 and 255 characters"
+	}
+	return ""
+}
+
+func parseDate(v string) (time.Time, error) {
+	for _, layout := range []string{dateFmt, time.RFC3339} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid date %q", v)
+}
+
+func decodeOptional(r *http.Request, v any) error {
+	if r.Body == nil {
+		return nil
+	}
+	err := json.NewDecoder(r.Body).Decode(v)
+	if err == io.EOF {
+		return nil
+	}
+	return err
+}
+
+// newUUID returns a random RFC 4122 version 4 UUID.
+func newUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func asFloat(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	}
+	return 0
+}
+
+func asInt(v any) int64 { return int64(asFloat(v)) }
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func contains(v any, sub string) bool {
+	return strings.Contains(strings.ToLower(str(v)), strings.ToLower(sub))
+}

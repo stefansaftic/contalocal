@@ -1,0 +1,8 @@
+/bin/
+/data/
+/certs/
+*.db
+*.db-*
+# The official OpenAPI spec is NOT vendored until legal/licence review is done.
+/api/openapi.json
+.DS_Store

@@ -1,0 +1,1876 @@
+[
+ {
+  "roleId": 2,
+  "name": "S3 Read",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/object-storage/s3",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/credentials",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/:objectStorageId/credentials/:credentialId",
+    "actions": [
+     "READ"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 3,
+  "name": "S3 Read and Write",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/object-storage/s3",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE",
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/credentials",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/:objectStorageId/credentials/:credentialId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 4,
+  "name": "Billing",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/object-storage/s3",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restore/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/instance/:instanceId/restores",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/counts",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/:imageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/vnc",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/customer/payment-method",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/customer/payment-method/client-secret",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/:handleId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId/download",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/bulk-download",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/ledger/ledger-entries",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/payment-methods",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/users/client",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/:productId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/addon-categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/domains",
+    "actions": [
+     "READ"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 5,
+  "name": "Technician",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/object-storage/s3",
+    "actions": [
+     "CREATE",
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/backups",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restore/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints/:restorePointId/cancel",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/instance/:instanceId/restore/:restorePointId",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/instance/:instanceId/restores",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/counts",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/applications",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/:imageId",
+    "actions": [
+     "CREATE",
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/rescue",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/restart",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/shutdown",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/start",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/stop",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/snapshots",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/snapshots/:snapshotId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/snapshots/:snapshotId/rollback",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/actions/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/snapshots/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/vnc",
+    "actions": [
+     "CREATE",
+     "READ",
+     "UPDATE",
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/actions/resetPassword",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/checks",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/checks/:checkId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/check-collections",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/check-collections/:checkCollectionId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/check-collection-templates",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/check-collection-templates/:checkCollectionTemplateId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/remedies",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/troubleshooting/remedies/:remedyId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs/:ipAddress",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName",
+    "actions": [
+     "DELETE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName/records",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName/records/:recordId",
+    "actions": [
+     "DELETE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName/records/bulk",
+    "actions": [
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain/transfer-out",
+    "actions": [
+     "CREATE",
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain/cancel",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain/revoke-cancellation",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain/generate-auth-code",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/:handleId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/:handleId/default",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/:firewallId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/:firewallId/default",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/:firewallId/instances/:instanceId",
+    "actions": [
+     "CREATE",
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/preset-rules",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/:loadbalancerId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/regions",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/servers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks/:privateNetworkId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks/:privateNetworkId/instances/:instanceId",
+    "actions": [
+     "CREATE",
+     "DELETE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/roles",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/roles/:roleId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/secrets",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/secrets/:secretId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/secrets/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/subscriptions/type",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/subscriptions/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/subscriptions/type/:subscriptionType/:tenantId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/subscriptions/type/:subscriptionType/:tenantId/:objectId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/tags",
+    "actions": [
+     "CREATE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/tags/:tagId",
+    "actions": [
+     "DELETE",
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/tags/:tagId/assignments/:resourceType/:resourceId",
+    "actions": [
+     "CREATE",
+     "DELETE",
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/tags/assignments/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/tags/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/:objectStorageId/credentials/:credentialId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId/object-storages/credentials",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/users/client",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/client/secret",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/vips",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips/:ip",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips/:ip/:resourceType/:resourceId",
+    "actions": [
+     "CREATE",
+     "DELETE"
+    ]
+   },
+   {
+    "apiName": "/v1/products/:productId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/addon-categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit",
+    "actions": [
+     "READ",
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit/:orgId/:accountId",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs",
+    "actions": [
+     "READ",
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs/:orgId/:ipAddress",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones",
+    "actions": [
+     "READ",
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones/:orgId/:netAddress",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones",
+    "actions": [
+     "READ",
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/nameservers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records",
+    "actions": [
+     "READ",
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records/:recordId",
+    "actions": [
+     "READ",
+     "CREATE",
+     "UPDATE"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 6,
+  "name": "Abuse & Fraud",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restore/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/instance/:instanceId/restores",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/counts",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/:imageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/vnc",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs/:ipAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName/records",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/:handleId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/:firewallId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/preset-rules",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/:loadbalancerId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/regions",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/servers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks/:privateNetworkId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/:productId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/addon-categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/users/client",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips/:ip",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit/:orgId/:accountId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs/:orgId/:ipAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones/:orgId/:netAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/nameservers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records/:recordId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/object-storage/s3",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/data-centers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restore/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/:backupId/restorePoints/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/instance/:instanceId/restores",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/backups/counts",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/:imageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/images/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/compute/instances/:instanceId/vnc",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/ptrs/:ipAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/dns/zones/:zoneName/records",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/:domain",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/domains/handles/:handleId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/:firewallId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/audits",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/firewalls/preset-rules",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/:loadbalancerId",
+    "actions": [
+     "READ",
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/regions",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/loadbalancers/servers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/object-storages/:objectStorageId/stats",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/private-networks/:privateNetworkId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/:productId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/addon-categories",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/products/domains",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/users/client",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/vips/:ip",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/account/zones-limit/:orgId/:accountId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/ptrs/:orgId/:ipAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/reverse-zones/:orgId/:netAddress",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/nameservers",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/internal/v1/dns/zones/:orgId/:zone/records/:recordId",
+    "actions": [
+     "READ"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 7,
+  "name": "Invoice",
+  "admin": false,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": [
+   {
+    "apiName": "/v1/invoices",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId/download",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/bulk-download",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/ledger/ledger-entries",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/:invoiceId/download",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/invoices/bulk-download",
+    "actions": [
+     "CREATE"
+    ]
+   },
+   {
+    "apiName": "/v1/ledger/ledger-entries",
+    "actions": [
+     "READ"
+    ]
+   },
+   {
+    "apiName": "/v1/users/:userId",
+    "actions": [
+     "UPDATE"
+    ]
+   }
+  ]
+ },
+ {
+  "roleId": 1,
+  "name": "Full Access",
+  "admin": true,
+  "accessAllResources": true,
+  "type": "default",
+  "permissions": []
+ }
+]

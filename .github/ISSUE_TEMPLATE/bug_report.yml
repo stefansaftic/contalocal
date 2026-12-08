@@ -1,0 +1,77 @@
+name: Bug report
+description: Something in the emulator behaves differently from the real API or from the docs.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do not paste credentials, tokens or
+        private keys. Security issues go to SECURITY.md, not here.
+
+  - type: input
+    id: version
+    attributes:
+      label: ContaLocal version
+      description: Commit hash, tag, or `main` plus the date you built it.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime
+      options:
+        - Docker (container guests)
+        - Docker (systemd guests, CONTA_LOCAL_GUEST_RUNTIME=systemd)
+        - Noop / metadata only
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: e.g. cntb 1.7, OpenTofu 1.9 with hayone1/contabo 0.3.4, aws-cli, curl.
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The request, the response, and what you expected instead.
+      placeholder: |
+        Request: POST /v1/compute/instances ...
+        Got: 500 ...
+        Expected: 201 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, including environment variables that matter.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Emulator output, container logs (`docker logs contalocal-<id>`), cloud-init logs.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues first.
+          required: true
+        - label: I did not include credentials or secrets.
+          required: true

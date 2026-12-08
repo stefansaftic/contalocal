@@ -1,0 +1,24 @@
+#cloud-config
+# Coolify host. The installer brings up Docker and the Coolify stack; the
+# dashboard is then reached through the emulator's edge proxy or a published
+# port (see the lab README).
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+
+write_files:
+  - path: /root/lab/install-coolify.sh
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      # The upstream installer is a bash script (it uses `set -o pipefail`) and
+      # is non-interactive and idempotent enough for a lab.
+      curl -fsSL https://cdn.coollabs.io/coolify/install.sh -o /root/lab/coolify-install.sh
+      bash /root/lab/coolify-install.sh
+      echo "coolify installed" > /root/lab/coolify.done
+
+runcmd:
+  - bash /root/lab/install-coolify.sh > /var/log/coolify-install.log 2>&1 || echo "coolify install failed" >> /var/log/coolify-install.log
