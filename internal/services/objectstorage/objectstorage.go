@@ -317,6 +317,14 @@ func (s *Service) usageNumbers(doc store.Doc, usage s3.Usage) (tb float64, perce
 	return tb, percent
 }
 
+// invalidateUsage drops the cached totals after a write through the console,
+// so a fresh upload is reflected by the next list/stats request.
+func (s *Service) invalidateUsage() {
+	s.mu.Lock()
+	s.usageAt = time.Time{}
+	s.mu.Unlock()
+}
+
 // usageCached reads the gateway at most once per TTL. A failed read is cached
 // too (as zero usage) so a stopped gateway does not slow every request.
 func (s *Service) usageCached(ctx context.Context, doc store.Doc) s3.Usage {
@@ -494,6 +502,7 @@ func (s *Service) s3CreateBucket(w http.ResponseWriter, r *http.Request) {
 	var last error
 	for _, endpoint := range s.s3Endpoints() {
 		if err := s3.CreateBucket(r.Context(), s.s3Config(endpoint), bucket); err == nil {
+			s.invalidateUsage()
 			httpx.NoContent(w)
 			return
 		} else {
@@ -512,6 +521,7 @@ func (s *Service) s3DeleteBucket(w http.ResponseWriter, r *http.Request) {
 	var last error
 	for _, endpoint := range s.s3Endpoints() {
 		if err := s3.DeleteBucket(r.Context(), s.s3Config(endpoint), bucket); err == nil {
+			s.invalidateUsage()
 			httpx.NoContent(w)
 			return
 		} else {
@@ -546,6 +556,7 @@ func (s *Service) s3PutObject(w http.ResponseWriter, r *http.Request) {
 	var last error
 	for _, endpoint := range s.s3Endpoints() {
 		if err := s3.PutObject(r.Context(), s.s3Config(endpoint), bucket, key, contentType, body); err == nil {
+			s.invalidateUsage()
 			httpx.NoContent(w)
 			return
 		} else {
@@ -563,6 +574,7 @@ func (s *Service) s3DeleteObject(w http.ResponseWriter, r *http.Request) {
 	var last error
 	for _, endpoint := range s.s3Endpoints() {
 		if err := s3.DeleteObject(r.Context(), s.s3Config(endpoint), bucket, key); err == nil {
+			s.invalidateUsage()
 			httpx.NoContent(w)
 			return
 		} else {

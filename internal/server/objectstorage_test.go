@@ -463,3 +463,56 @@ func TestObjectStorageBrowserWrites(t *testing.T) {
 		t.Fatalf("bad bucket: %d", code)
 	}
 }
+
+func TestUsageCacheInvalidatedByWrites(t *testing.T) {
+	var objects int
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/":
+			fmt.Fprint(w, `<ListAllMyBucketsResult><Buckets><Bucket><Name>bucket1</Name></Bucket></Buckets></ListAllMyBucketsResult>`)
+		case r.URL.Path == "/bucket1" && r.Method == "GET":
+			fmt.Fprint(w, `<ListBucketResult><IsTruncated>false</IsTruncated>`)
+			for i := 0; i < objects; i++ {
+				fmt.Fprint(w, `<Contents><Key>new.txt</Key><Size>3</Size></Contents>`)
+			}
+			fmt.Fprint(w, `</ListBucketResult>`)
+		case r.URL.Path == "/bucket1/new.txt" && r.Method == "PUT":
+			_, _ = io.Copy(io.Discard, r.Body)
+			objects++
+			w.WriteHeader(204)
+		default:
+			t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer gateway.Close()
+
+	cfg := config.Config{TenantID: "DE", CustomerID: "1", S3URL: gateway.URL, S3AccessKey: "key", S3SecretKey: "secret"}
+	c := newObjectStorageClient(t, cfg)
+	code, out := c.do("POST", "/v1/object-storages", `{"region":"EU","totalPurchasedSpaceTB":1}`)
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id := first(out)["objectStorageId"].(string)
+
+	// The create response caches an empty gateway.
+	code, out = c.do("GET", "/v1/object-storages/"+id+"/stats", "")
+	if code != 200 || first(out)["numberOfObjects"] != float64(0) {
+		t.Fatalf("initial stats: %d %v", code, out)
+	}
+
+	req, _ := http.NewRequest("PUT", c.ts.URL+"/_contalocal/s3/buckets/bucket1/object?key=new.txt", strings.NewReader("abc"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 204 {
+		t.Fatalf("upload: %d", resp.StatusCode)
+	}
+
+	code, out = c.do("GET", "/v1/object-storages/"+id+"/stats", "")
+	if code != 200 || first(out)["numberOfObjects"] != float64(1) {
+		t.Fatalf("stats after upload: %d %v", code, out)
+	}
+}
