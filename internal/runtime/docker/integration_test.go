@@ -236,12 +236,26 @@ func TestIntegrationSystemdGuest(t *testing.T) {
 	if got := sh("ps -p 1 -o comm="); got != "systemd" {
 		t.Fatalf("PID 1 = %q", got)
 	}
-	if got := sh("systemctl is-active ssh"); got != "active" {
-		t.Fatalf("ssh unit = %q", got)
+	// ssh and the firewall unit can still be activating when the guest is
+	// reachable, so poll instead of asserting the first result.
+	waitUnit := func(unit string) {
+		t.Helper()
+		deadline := time.Now().Add(60 * time.Second)
+		var last string
+		for {
+			code, out, _ := c.Exec(ctx, cname(id), nil, []string{"sh", "-c", "systemctl is-active " + unit})
+			last = strings.TrimSpace(out)
+			if code == 0 && last == "active" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s unit = %q", unit, last)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
-	if got := sh("systemctl is-active cl-firewall"); got != "active" {
-		t.Fatalf("firewall unit = %q", got)
-	}
+	waitUnit("ssh")
+	waitUnit("cl-firewall")
 	if got := sh("iptables -S CONTA_LOCAL_FW"); !strings.Contains(got, "--dports 8080") {
 		t.Fatalf("systemd firewall rules: %q", got)
 	}
