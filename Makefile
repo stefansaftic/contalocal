@@ -1,4 +1,4 @@
-.PHONY: build test run docker up certs s3 fmt fmt-check vet ci integration labs-fmt
+.PHONY: build test run docker up certs s3 fmt fmt-check vet ci smoke integration labs-fmt
 
 build:
 	go build -o bin/contalocal ./cmd/contalocal
@@ -15,6 +15,10 @@ vet:
 
 test:
 	go vet ./... && go test ./...
+
+# End-to-end smoke: API, RBAC, console assets and S3 when a gateway is up.
+smoke: build
+	./scripts/smoke.sh
 
 # What CI runs on every push and pull request.
 ci: fmt-check vet test labs-fmt

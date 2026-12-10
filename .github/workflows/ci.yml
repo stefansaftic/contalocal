@@ -68,6 +68,42 @@ jobs:
             echo "::endgroup::"
           done
 
+  smoke:
+    name: End-to-end smoke (API, RBAC, S3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Generate gateway certificates
+        run: ./scripts/gen-certs.sh certs
+
+      - name: Start the S3 gateway
+        run: |
+          docker run -d --rm --name contalocal-s3gw \
+            -p 7481:7481 -v "$PWD/certs:/certs:ro" \
+            quay.io/s3gw/s3gw:latest --no-telemetry \
+            --cert /certs/server.crt /certs/server.key
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --cacert certs/ca.crt https://127.0.0.1:7481/ || true)
+            [ -n "$code" ] && [ "$code" != "000" ] && exit 0
+            sleep 2
+          done
+          echo "s3gw did not become reachable"
+          docker logs contalocal-s3gw
+          exit 1
+
+      - name: Run the smoke test
+        env:
+          CONTA_LOCAL_S3_URL: https://127.0.0.1:7481
+          CONTA_LOCAL_S3_CA: certs/ca.crt
+        run: make smoke
+
   integration:
     name: Docker integration tests
     # Guest images are built and booted for real, so this runs on main and on
