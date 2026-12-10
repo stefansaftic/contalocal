@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -30,7 +32,9 @@ func newObjectStorageClient(t *testing.T, cfg config.Config) *client {
 func TestObjectStorageLifecycle(t *testing.T) {
 	cfg := config.Config{
 		TenantID: "DE", CustomerID: "54321", APIUser: "owner@example.com",
-		S3URL: "http://127.0.0.1:7480", S3InternalURL: "http://host.docker.internal:7480",
+		// Nothing listens on port 1, so the usage stats exercise the fallback
+		// path instead of depending on a gateway being up.
+		S3URL: "http://127.0.0.1:1", S3InternalURL: "http://127.0.0.1:1",
 		S3AccessKey: "test", S3SecretKey: "secret",
 	}
 	c := newObjectStorageClient(t, cfg)
@@ -46,8 +50,12 @@ func TestObjectStorageLifecycle(t *testing.T) {
 		t.Fatalf("object: %v", obj)
 	}
 	if obj["status"] != "READY" || obj["totalPurchasedSpaceTB"] != 0.25 ||
-		obj["s3Url"] != "http://127.0.0.1:7480" || obj["displayName"] != "Object storage 1" {
+		obj["s3Url"] != cfg.S3URL || obj["displayName"] != "Object storage 1" {
 		t.Fatalf("object fields: %v", obj)
+	}
+	// No gateway is reachable, so usage is reported as zero rather than failing.
+	if obj["usedSpaceTB"] != float64(0) || obj["usedSpacePercentage"] != float64(0) {
+		t.Fatalf("usage without gateway: %v", obj)
 	}
 	if tenant := obj["s3TenantId"].(string); len(tenant) != 32 {
 		t.Fatalf("s3TenantId: %v", obj["s3TenantId"])
@@ -233,5 +241,56 @@ func TestObjectStorageCredentials(t *testing.T) {
 	}
 	if code, out := c.do("PATCH", path, ""); code != 501 {
 		t.Fatalf("rotate credential: %d %v", code, out)
+	}
+}
+
+func TestObjectStorageUsageStats(t *testing.T) {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprint(w, `<ListAllMyBucketsResult><Buckets><Bucket><Name>backups</Name></Bucket></Buckets></ListAllMyBucketsResult>`)
+		case "/backups":
+			fmt.Fprint(w, `<ListBucketResult>
+				<IsTruncated>false</IsTruncated>
+				<Contents><Key>a</Key><Size>500000000000</Size></Contents>
+				<Contents><Key>b</Key><Size>250000000000</Size></Contents>
+			</ListBucketResult>`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer gateway.Close()
+
+	cfg := config.Config{
+		TenantID: "DE", CustomerID: "1", APIUser: "owner@example.com",
+		S3URL: gateway.URL, S3AccessKey: "key", S3SecretKey: "secret",
+	}
+	c := newObjectStorageClient(t, cfg)
+	code, out := c.do("POST", "/v1/object-storages", `{"region":"EU","totalPurchasedSpaceTB":1}`)
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	id := first(out)["objectStorageId"].(string)
+	if first(out)["usedSpaceTB"] != 0.75 || first(out)["usedSpacePercentage"] != float64(75) {
+		t.Fatalf("usage on create: %v", first(out))
+	}
+
+	// The list and get responses carry the same required usage fields.
+	_, out = c.do("GET", "/v1/object-storages", "")
+	if got := first(out); got["usedSpaceTB"] != 0.75 || got["usedSpacePercentage"] != float64(75) {
+		t.Fatalf("usage on list: %v", got)
+	}
+	_, out = c.do("GET", "/v1/object-storages/"+id, "")
+	if got := first(out); got["usedSpaceTB"] != 0.75 || got["usedSpacePercentage"] != float64(75) {
+		t.Fatalf("usage on get: %v", got)
+	}
+
+	code, out = c.do("GET", "/v1/object-storages/"+id+"/stats", "")
+	if code != 200 {
+		t.Fatalf("stats: %d %v", code, out)
+	}
+	st := first(out)
+	if st["usedSpaceTB"] != 0.75 || st["usedSpacePercentage"] != float64(75) || st["numberOfObjects"] != float64(2) {
+		t.Fatalf("stats from gateway: %v", st)
 	}
 }

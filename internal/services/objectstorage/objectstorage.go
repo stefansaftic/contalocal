@@ -5,18 +5,23 @@
 package objectstorage
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/s3"
 	"github.com/stefansaftic/contalocal/internal/server"
 	"github.com/stefansaftic/contalocal/internal/store"
 )
@@ -44,7 +49,16 @@ var fallbackS3URL = map[string]string{
 	"SIN":        "https://sin1.s3.contalocal.internal",
 }
 
-type Service struct{ d server.Deps }
+type Service struct {
+	d server.Deps
+
+	mu        sync.Mutex
+	usageAt   time.Time
+	lastUsage s3.Usage
+}
+
+// usageTTL bounds how often the gateway is listed while the console polls.
+const usageTTL = 30 * time.Second
 
 func New() *Service { return &Service{} }
 
@@ -101,7 +115,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		if v := q.Get("displayName"); v != "" && !contains(d["displayName"], v) {
 			continue
 		}
-		kept = append(kept, httpx.Public(d))
+		kept = append(kept, s.view(r.Context(), d))
 	}
 	httpx.List(w, r, kept)
 }
@@ -180,7 +194,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	httpx.Single(w, 201, httpx.Public(doc), "/v1/object-storages/"+id)
+	httpx.Single(w, 201, s.view(r.Context(), doc), "/v1/object-storages/"+id)
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +202,7 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+	httpx.Single(w, 200, s.view(r.Context(), doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
 }
 
 func (s *Service) update(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +235,7 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+	httpx.Single(w, 200, s.view(r.Context(), doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
 }
 
 func (s *Service) resize(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +271,7 @@ func (s *Service) resize(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+	httpx.Single(w, 200, s.view(r.Context(), doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
 }
 
 func (s *Service) stats(w http.ResponseWriter, r *http.Request) {
@@ -266,10 +280,89 @@ func (s *Service) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := str(doc["objectStorageId"])
+	usage := s.usageCached(r.Context(), doc)
+	usedTB, percent := s.usageNumbers(doc, usage)
 	httpx.Single(w, 200, map[string]any{
 		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
-		"usedSpaceTB": 0, "usedSpacePercentage": 0, "numberOfObjects": 0,
+		"usedSpaceTB":         usedTB,
+		"usedSpacePercentage": percent,
+		"numberOfObjects":     usage.Objects,
 	}, "/v1/object-storages/stats/"+id)
+}
+
+// view renders an object storage with the usage fields the schema requires.
+func (s *Service) view(ctx context.Context, doc store.Doc) map[string]any {
+	out := httpx.Public(doc)
+	usedTB, percent := s.usageNumbers(doc, s.usageCached(ctx, doc))
+	out["usedSpaceTB"] = usedTB
+	out["usedSpacePercentage"] = percent
+	return out
+}
+
+func (s *Service) usageNumbers(doc store.Doc, usage s3.Usage) (tb float64, percent float64) {
+	tb = round(float64(usage.Bytes)/1e12, 6)
+	if purchased := asFloat(doc["totalPurchasedSpaceTB"]); purchased > 0 {
+		percent = round(tb/purchased*100, 2)
+	}
+	return tb, percent
+}
+
+// usageCached reads the gateway at most once per TTL. A failed read is cached
+// too (as zero usage) so a stopped gateway does not slow every request.
+func (s *Service) usageCached(ctx context.Context, doc store.Doc) s3.Usage {
+	s.mu.Lock()
+	if !s.usageAt.IsZero() && time.Since(s.usageAt) < usageTTL {
+		usage := s.lastUsage
+		s.mu.Unlock()
+		return usage
+	}
+	s.mu.Unlock()
+
+	usage, err := s.usage(ctx, doc)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.usageAt = time.Now()
+	if err != nil {
+		// The gateway is optional; report zeros rather than failing the whole
+		// metadata API when it is not running.
+		log.Printf("object-storage: reading usage from the gateway: %v", err)
+		s.lastUsage = s3.Usage{}
+		return s.lastUsage
+	}
+	s.lastUsage = usage
+	return usage
+}
+
+// usage reads the gateway's totals, trying the public endpoint first and the
+// internal one second, so the emulator works whether it runs on the host or in
+// a container next to s3gw.
+func (s *Service) usage(ctx context.Context, doc store.Doc) (s3.Usage, error) {
+	cfg := s3.Config{
+		AccessKey: s.d.Cfg.S3AccessKey,
+		SecretKey: s.d.Cfg.S3SecretKey,
+		CAFile:    s.d.Cfg.S3CACert,
+	}
+	var last error
+	seen := map[string]bool{}
+	for _, endpoint := range []string{s.s3URL(str(doc["_regionCode"])), s.d.Cfg.S3InternalURL} {
+		if endpoint == "" || seen[endpoint] {
+			continue
+		}
+		seen[endpoint] = true
+		cfg.Endpoint = endpoint
+		usage, err := s3.Stats(ctx, cfg)
+		if err == nil {
+			return usage, nil
+		}
+		last = err
+	}
+	return s3.Usage{}, last
+}
+
+// round keeps API numbers readable while staying deterministic.
+func round(v float64, decimals int) float64 {
+	p := math.Pow(10, float64(decimals))
+	return math.Round(v*p) / p
 }
 
 func (s *Service) cancel(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +391,7 @@ func (s *Service) cancel(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	httpx.Single(w, 200, httpx.Public(doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
+	httpx.Single(w, 200, s.view(r.Context(), doc), "/v1/object-storages/"+str(doc["objectStorageId"]))
 }
 
 // connection exposes the local S3 endpoint and credentials. This is an
