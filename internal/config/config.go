@@ -36,7 +36,12 @@ type Config struct {
 	// "guest" (OS-level iptables inside the guest), or "auto" (host when the
 	// helper is available, guest fallback).
 	FirewallMode string
-	BindAddr     string // host interface for instance SSH port mappings
+	// PrivatePool is the address space handed to private networks. The
+	// default is the RFC 2544 range so it never collides with local Docker,
+	// Tailscale or VPN networks. Set it to 10.0.0.0/8 to mirror Contabo's
+	// typical private-network range.
+	PrivatePool string
+	BindAddr    string // host interface for instance SSH port mappings
 	// MacvlanParent is the engine interface used as the parent of private
 	// networks. macvlan keeps them isolated from every other bridge; when the
 	// engine does not support it the driver falls back to an internal bridge.
@@ -95,6 +100,7 @@ func Load() Config {
 		Runtime:        env("CONTA_LOCAL_RUNTIME", "auto"),
 		GuestRuntime:   env("CONTA_LOCAL_GUEST_RUNTIME", "container"),
 		FirewallMode:   env("CONTA_LOCAL_FIREWALL_MODE", "host"),
+		PrivatePool:    env("CONTA_LOCAL_PRIVATE_POOL", "198.19.0.0/16"),
 		BindAddr:       env("CONTA_LOCAL_BIND_ADDR", "127.0.0.1"),
 		MacvlanParent:  env("CONTA_LOCAL_MACVLAN_PARENT", "eth0"),
 		ImageQuotaMb:   envInt("CONTA_LOCAL_IMAGE_QUOTA_MB", 25600),

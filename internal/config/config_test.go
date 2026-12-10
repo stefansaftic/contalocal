@@ -15,3 +15,14 @@ func TestFirewallModeOverride(t *testing.T) {
 		t.Fatalf("firewall mode = %q, want guest", got)
 	}
 }
+
+func TestPrivatePoolDefaultAndOverride(t *testing.T) {
+	t.Setenv("CONTA_LOCAL_PRIVATE_POOL", "")
+	if got := Load().PrivatePool; got != "198.19.0.0/16" {
+		t.Fatalf("private pool = %q, want default", got)
+	}
+	t.Setenv("CONTA_LOCAL_PRIVATE_POOL", "10.0.0.0/8")
+	if got := Load().PrivatePool; got != "10.0.0.0/8" {
+		t.Fatalf("private pool = %q, want 10.0.0.0/8", got)
+	}
+}

@@ -79,7 +79,7 @@ docker exec contalocal-$(tofu output -raw coolify_instance_id) \
 
 ```bash
 tofu output dashboard            # http://vmd1.server.localhost:8080
-tofu output postgres_private_ip  # 198.19.0.3 (example)
+tofu output postgres_private_ip  # 198.19.0.2 (example)
 tofu output coolify_public_ip
 ```
 

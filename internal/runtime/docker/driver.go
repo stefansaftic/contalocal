@@ -764,10 +764,10 @@ func (d *Driver) ensureNetwork(ctx context.Context, n runtime.NetworkRef) error 
 		return err
 	}
 	labels := map[string]string{labelNetwork: strconv.FormatInt(n.ID, 10)}
-	err = d.c.CreateNetwork(ctx, name, n.CIDR, labels, NetworkOptions{Driver: "macvlan", Parent: d.parent})
+	err = d.c.CreateNetwork(ctx, name, n.CIDR, labels, NetworkOptions{Driver: "macvlan", Parent: d.parent, NoGateway: true})
 	if err != nil {
 		log.Printf("docker runtime: macvlan unavailable (%v), using internal bridge for %s", err, name)
-		return d.c.CreateNetwork(ctx, name, n.CIDR, labels, NetworkOptions{Internal: true})
+		return d.c.CreateNetwork(ctx, name, n.CIDR, labels, NetworkOptions{Internal: true, NoGateway: true})
 	}
 	return nil
 }

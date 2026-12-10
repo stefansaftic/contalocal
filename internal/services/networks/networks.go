@@ -49,20 +49,27 @@ func (s *Service) Register(r *server.Router, d server.Deps) {
 func key(id int64) string { return strconv.FormatInt(id, 10) }
 func str(v any) string    { s, _ := v.(string); return s }
 
-// privatePool is the address space handed to private networks. It is the
-// RFC 2544 benchmarking range (the public plane uses 198.18.0.0/16, private
-// networks 198.19.0.0/16): Docker, Tailscale and normal VPNs never allocate
-// from it.
-const privatePool = "198.19.0.0/16"
+// defaultPrivatePool is the address space handed to private networks. It is
+// the RFC 2544 benchmarking range (the public plane uses 198.18.0.0/16,
+// private networks 198.19.0.0/16): Docker, Tailscale and normal VPNs never
+// allocate from it. CONTA_LOCAL_PRIVATE_POOL can override it, for example
+// with 10.0.0.0/8 to mirror Contabo's typical private range.
+const defaultPrivatePool = "198.19.0.0/16"
 
-// cidr gives each network its own /22 inside privatePool, e.g. 198.19.0.0/22,
-// 198.19.4.0/22. 64 networks fit in the pool.
-func cidr(n int64) string {
-	ip, pool, err := net.ParseCIDR(privatePool)
-	if err != nil {
-		return "198.19.0.0/22"
+// cidr gives each network its own /22 inside pool, e.g. 198.19.0.0/22,
+// 198.19.4.0/22. 64 networks fit in the default pool.
+func cidr(n int64, poolCIDR string) string {
+	if poolCIDR == "" {
+		poolCIDR = defaultPrivatePool
 	}
-	ones, _ := pool.Mask.Size()
+	ip, pool, err := net.ParseCIDR(poolCIDR)
+	if err != nil || ip.To4() == nil {
+		return cidr(n, defaultPrivatePool)
+	}
+	ones, bits := pool.Mask.Size()
+	if bits != 32 || ones > 22 {
+		return cidr(n, defaultPrivatePool)
+	}
 	blocks := int64(1) << (32 - ones - 10) // /22 blocks that fit
 	if blocks < 1 {
 		blocks = 1
@@ -71,23 +78,21 @@ func cidr(n int64) string {
 	if idx < 0 {
 		idx += blocks
 	}
-	v := binary.BigEndian.Uint32(ip.To4()) + uint32(idx)*1024
+	v := binary.BigEndian.Uint32(pool.IP.To4()) + uint32(idx)*1024
 	out := make(net.IP, 4)
 	binary.BigEndian.PutUint32(out, v)
 	return out.String() + "/22"
 }
 
-// gateway is the first usable address of a CIDR, matching the Docker bridge
-// gateway the member sees.
+// gateway is the address Contabo reports in privateIpConfig. It is the network
+// address, not a configured gateway: the private network is a pure Layer 2
+// link and the guest has only a subnet route.
 func gateway(c string) string {
 	_, n, err := net.ParseCIDR(c)
 	if err != nil || n.IP.To4() == nil {
 		return ""
 	}
-	v := binary.BigEndian.Uint32(n.IP.To4()) + 1
-	ip := make(net.IP, 4)
-	binary.BigEndian.PutUint32(ip, v)
-	return ip.String()
+	return n.IP.String()
 }
 
 func prefix(c string) int {
@@ -120,8 +125,9 @@ func setMemberIPs(d store.Doc, ips map[int64]string) {
 	d["_memberIps"] = m
 }
 
-// nextIP returns the lowest free address in cidr, skipping the gateway and
-// addresses already handed out.
+// nextIP returns the lowest free address in cidr. The live private network is
+// a pure L2 link, so the first instance gets the first usable address (.1),
+// not a reserved gateway.
 func nextIP(c string, used map[int64]string) string {
 	_, n, err := net.ParseCIDR(c)
 	if err != nil || n.IP.To4() == nil {
@@ -132,7 +138,7 @@ func nextIP(c string, used map[int64]string) string {
 		taken[ip] = true
 	}
 	base := binary.BigEndian.Uint32(n.IP.To4())
-	for i := uint32(2); ; i++ {
+	for i := uint32(1); ; i++ {
 		ip := make(net.IP, 4)
 		binary.BigEndian.PutUint32(ip, base+i)
 		if !n.Contains(ip) {
@@ -176,7 +182,7 @@ func (s *Service) view(d store.Doc) map[string]any {
 		region := str(in["region"])
 		entry := map[string]any{
 			"instanceId": in["instanceId"], "displayName": in["displayName"], "name": in["name"],
-			"status": in["status"], "errorMessage": str(in["errorMessage"]),
+			"status": "ok", "errorMessage": str(in["errorMessage"]),
 			"productId": in["productId"], "ipConfig": in["ipConfig"],
 			"regionSlug": region, "regionName": in["regionName"],
 			"dataCenterSlug": region + "1", "dataCenterName": in["dataCenter"],
@@ -308,7 +314,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	doc := store.Doc{
 		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
 		"privateNetworkId": id, "dataCenter": reg[1], "region": region, "regionName": reg[0],
-		"name": *b.Name, "description": desc, "cidr": cidr(n), "availableIps": hostsPer,
+		"name": *b.Name, "description": desc, "cidr": cidr(n, s.d.Cfg.PrivatePool), "availableIps": hostsPer,
 		"createdDate": s.d.Now().UTC().Format(timeFmt), "instances": []any{},
 	}
 	if err := s.drv.CreateNetwork(r.Context(), runtime.NetworkRef{ID: id, CIDR: str(doc["cidr"])}); err != nil {

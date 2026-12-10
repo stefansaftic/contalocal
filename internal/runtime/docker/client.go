@@ -383,6 +383,7 @@ type NetworkOptions struct {
 	Driver     string // "bridge" (default) or "macvlan"
 	Parent     string // macvlan parent interface
 	IPv6Subnet string // enables IPv6 and adds this subnet when set
+	NoGateway  bool   // leave the subnet gateway unset (pure L2 private network)
 }
 
 func (c *Client) CreateNetwork(ctx context.Context, name, subnet string, labels map[string]string, o NetworkOptions) error {
@@ -402,7 +403,7 @@ func (c *Client) CreateNetwork(ctx context.Context, name, subnet string, labels 
 	var ipam []map[string]string
 	if subnet != "" {
 		cfg := map[string]string{"Subnet": subnet}
-		if gw := firstHost(subnet); gw != "" {
+		if gw := firstHost(subnet); gw != "" && !o.NoGateway {
 			cfg["Gateway"] = gw
 		}
 		ipam = append(ipam, cfg)

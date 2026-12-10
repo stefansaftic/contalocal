@@ -383,7 +383,7 @@ func TestPrivateNetworks(t *testing.T) {
 	}
 	// Private IPs are a list, like the real API and the generated clients.
 	pic := insts[0].(map[string]any)["privateIpConfig"].(map[string]any)["v4"].([]any)[0].(map[string]any)
-	if pic["ip"] != "198.19.0.2" || pic["gateway"] != "198.19.0.1" || pic["netmaskCidr"] != float64(22) {
+	if pic["ip"] != "198.19.0.1" || pic["gateway"] != "198.19.0.0" || pic["netmaskCidr"] != float64(22) {
 		t.Fatalf("private ip config: %v", pic)
 	}
 	if _, leaked := got["_members"]; leaked {
@@ -403,7 +403,7 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("reinstall: %d", code)
 	}
 	sp := drv.specs["reinstall"]
-	if len(sp.PrivateNetworks) != 1 || sp.PrivateNetworks[0].CIDR != "198.19.0.0/22" || sp.PrivateNetworks[0].IP != "198.19.0.2" {
+	if len(sp.PrivateNetworks) != 1 || sp.PrivateNetworks[0].CIDR != "198.19.0.0/22" || sp.PrivateNetworks[0].IP != "198.19.0.1" {
 		t.Fatalf("reinstall spec networks: %+v", sp.PrivateNetworks)
 	}
 
