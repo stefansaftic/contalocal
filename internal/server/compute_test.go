@@ -305,6 +305,16 @@ func TestInstanceAddOnsAndUpgrade(t *testing.T) {
 	}
 }
 
+func TestInstanceOmitsEmptySSHKeys(t *testing.T) {
+	c := newComputeClient(t, 0)
+	_, out := c.do("POST", "/v1/compute/instances", `{"period":1}`)
+	id := first(out)["instanceId"].(float64)
+	_, out = c.do("GET", fmt.Sprintf("/v1/compute/instances/%.0f", id), "")
+	if _, ok := first(out)["sshKeys"]; ok {
+		t.Fatalf("sshKeys should be omitted when empty: %v", first(out))
+	}
+}
+
 func TestCNTBDefaultImageRejected(t *testing.T) {
 	// `cntb create instance` with no --imageId sends Ubuntu 20.04, but the
 	// real API no longer knows that image. The emulator must reject it too.

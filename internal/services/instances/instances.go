@@ -843,6 +843,19 @@ func public(d store.Doc) map[string]any {
 			out[k] = v
 		}
 	}
+	// The live API omits sshKeys entirely until at least one key is configured.
+	switch v := out["sshKeys"].(type) {
+	case []any:
+		if len(v) == 0 {
+			delete(out, "sshKeys")
+		}
+	case []int64:
+		if len(v) == 0 {
+			delete(out, "sshKeys")
+		}
+	case nil:
+		delete(out, "sshKeys")
+	}
 	return out
 }
 
