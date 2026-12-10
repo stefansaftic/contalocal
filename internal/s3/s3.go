@@ -7,6 +7,7 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -213,6 +214,64 @@ func GetObject(ctx context.Context, c Config, bucket, key string) (*http.Respons
 	return resp, nil
 }
 
+// PutObject stores an object. The body is buffered by the caller, which also
+// enforces the size limit.
+func PutObject(ctx context.Context, c Config, bucket, key, contentType string, body []byte) error {
+	sum := sha256.Sum256(body)
+	req, err := newRequestWith(ctx, c, http.MethodPut, "/"+bucket+"/"+key, nil,
+		bytes.NewReader(body), hex.EncodeToString(sum[:]), contentType)
+	if err != nil {
+		return err
+	}
+	return send(ctx, c, req)
+}
+
+// DeleteObject removes one object.
+func DeleteObject(ctx context.Context, c Config, bucket, key string) error {
+	req, err := newRequest(ctx, c, http.MethodDelete, "/"+bucket+"/"+key, nil)
+	if err != nil {
+		return err
+	}
+	return send(ctx, c, req)
+}
+
+// CreateBucket creates an empty bucket.
+func CreateBucket(ctx context.Context, c Config, bucket string) error {
+	req, err := newRequest(ctx, c, http.MethodPut, "/"+bucket, nil)
+	if err != nil {
+		return err
+	}
+	return send(ctx, c, req)
+}
+
+// DeleteBucket removes an empty bucket.
+func DeleteBucket(ctx context.Context, c Config, bucket string) error {
+	req, err := newRequest(ctx, c, http.MethodDelete, "/"+bucket, nil)
+	if err != nil {
+		return err
+	}
+	return send(ctx, c, req)
+}
+
+// send performs a signed mutation and turns a non-2xx response into an error.
+func send(ctx context.Context, c Config, req *http.Request) error {
+	u, err := url.Parse(c.Endpoint)
+	if err != nil {
+		return fmt.Errorf("s3: invalid endpoint: %w", err)
+	}
+	resp, err := newClient(u.Scheme, c.CAFile).Do(req)
+	if err != nil {
+		return fmt.Errorf("s3: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("s3: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
 func endpointURL(c Config) (*url.URL, error) {
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.Scheme == "" || u.Host == "" {
@@ -317,6 +376,10 @@ func do(ctx context.Context, client *http.Client, c Config, path string, query u
 // newRequest builds and signs a gateway request. RawPath is set explicitly so
 // object keys are RFC 3986-encoded exactly as they are signed.
 func newRequest(ctx context.Context, c Config, method, path string, query url.Values) (*http.Request, error) {
+	return newRequestWith(ctx, c, method, path, query, nil, emptyPayload, "")
+}
+
+func newRequestWith(ctx context.Context, c Config, method, path string, query url.Values, body io.Reader, payloadHash, contentType string) (*http.Request, error) {
 	u, err := url.Parse(c.Endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("s3: invalid endpoint: %w", err)
@@ -324,11 +387,14 @@ func newRequest(ctx context.Context, c Config, method, path string, query url.Va
 	u.Path = path
 	u.RawPath = uriEncodePath(path)
 	u.RawQuery = canonicalQuery(query)
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("x-amz-content-sha256", emptyPayload)
+	req.Header.Set("x-amz-content-sha256", payloadHash)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	now := time.Now().UTC()
 	req.Header.Set("x-amz-date", now.Format(amzDateFormat))
 	Sign(req, c, now)

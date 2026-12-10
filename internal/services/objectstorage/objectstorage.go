@@ -71,8 +71,12 @@ func (s *Service) Register(r *server.Router, d server.Deps) {
 	s.d = d
 	r.HandleOpen("GET", "/_contalocal/object-storage", s.connection)
 	r.HandleOpen("GET", "/_contalocal/s3/buckets", s.s3Buckets)
+	r.HandleOpen("PUT", "/_contalocal/s3/buckets/{bucket}", s.s3CreateBucket)
+	r.HandleOpen("DELETE", "/_contalocal/s3/buckets/{bucket}", s.s3DeleteBucket)
 	r.HandleOpen("GET", "/_contalocal/s3/buckets/{bucket}/objects", s.s3Objects)
 	r.HandleOpen("GET", "/_contalocal/s3/buckets/{bucket}/object", s.s3Object)
+	r.HandleOpen("PUT", "/_contalocal/s3/buckets/{bucket}/object", s.s3PutObject)
+	r.HandleOpen("DELETE", "/_contalocal/s3/buckets/{bucket}/object", s.s3DeleteObject)
 	r.Handle("GET", "/v1/object-storages", s.list)
 	r.Handle("POST", "/v1/object-storages", s.create)
 	r.Handle("GET", "/v1/object-storages/{objectStorageId}", s.get)
@@ -476,6 +480,135 @@ func s3Fail(w http.ResponseWriter, err error) {
 		msg += ": " + err.Error()
 	}
 	httpx.Error(w, 502, msg)
+}
+
+// maxUpload limits console uploads; the gateway itself has no such limit.
+const maxUpload = 64 << 20
+
+func (s *Service) s3CreateBucket(w http.ResponseWriter, r *http.Request) {
+	bucket := r.PathValue("bucket")
+	if !validBucket(bucket) {
+		httpx.Error(w, 400, "invalid bucket name")
+		return
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		if err := s3.CreateBucket(r.Context(), s.s3Config(endpoint), bucket); err == nil {
+			httpx.NoContent(w)
+			return
+		} else {
+			last = err
+		}
+	}
+	s3WriteError(w, last)
+}
+
+func (s *Service) s3DeleteBucket(w http.ResponseWriter, r *http.Request) {
+	bucket := r.PathValue("bucket")
+	if !validBucket(bucket) {
+		httpx.Error(w, 400, "invalid bucket name")
+		return
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		if err := s3.DeleteBucket(r.Context(), s.s3Config(endpoint), bucket); err == nil {
+			httpx.NoContent(w)
+			return
+		} else {
+			last = err
+		}
+	}
+	s3WriteError(w, last)
+}
+
+func (s *Service) s3PutObject(w http.ResponseWriter, r *http.Request) {
+	bucket, key, ok := s.objectTarget(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxUpload+1))
+	if err != nil {
+		httpx.Error(w, 400, err.Error())
+		return
+	}
+	if len(body) > maxUpload {
+		httpx.Error(w, 413, "uploads through the console are limited to 64 MB; use aws s3 or rclone for larger objects")
+		return
+	}
+	contentType := r.Header.Get("Content-Type")
+	if contentType == "" {
+		if len(body) == 0 {
+			contentType = "application/octet-stream"
+		} else {
+			contentType = http.DetectContentType(body)
+		}
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		if err := s3.PutObject(r.Context(), s.s3Config(endpoint), bucket, key, contentType, body); err == nil {
+			httpx.NoContent(w)
+			return
+		} else {
+			last = err
+		}
+	}
+	s3WriteError(w, last)
+}
+
+func (s *Service) s3DeleteObject(w http.ResponseWriter, r *http.Request) {
+	bucket, key, ok := s.objectTarget(w, r)
+	if !ok {
+		return
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		if err := s3.DeleteObject(r.Context(), s.s3Config(endpoint), bucket, key); err == nil {
+			httpx.NoContent(w)
+			return
+		} else {
+			last = err
+		}
+	}
+	s3WriteError(w, last)
+}
+
+func (s *Service) objectTarget(w http.ResponseWriter, r *http.Request) (bucket, key string, ok bool) {
+	bucket = r.PathValue("bucket")
+	key = r.URL.Query().Get("key")
+	if !validBucket(bucket) {
+		httpx.Error(w, 400, "invalid bucket name")
+		return "", "", false
+	}
+	if key == "" {
+		httpx.Error(w, 400, "key is required")
+		return "", "", false
+	}
+	return bucket, key, true
+}
+
+func s3WriteError(w http.ResponseWriter, err error) {
+	if err == nil {
+		s3Fail(w, err)
+		return
+	}
+	msg := err.Error()
+	for _, c := range []struct {
+		needle string
+		status int
+		text   string
+	}{
+		{"BucketAlreadyExists", http.StatusConflict, "bucket already exists"},
+		{"BucketAlreadyOwnedByYou", http.StatusConflict, "bucket already exists"},
+		{"BucketNotEmpty", http.StatusConflict, "bucket is not empty"},
+		{"NoSuchBucket", http.StatusNotFound, "bucket not found"},
+		{"NoSuchKey", http.StatusNotFound, "object not found"},
+	} {
+		if strings.Contains(msg, c.needle) {
+			httpx.Error(w, c.status, c.text)
+			return
+		}
+	}
+	s3Fail(w, err)
 }
 
 // round keeps API numbers readable while staying deterministic.

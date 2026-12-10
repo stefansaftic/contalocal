@@ -2,6 +2,8 @@ package s3
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -238,5 +240,73 @@ func TestGetObject(t *testing.T) {
 func TestURIPathEncoding(t *testing.T) {
 	if got := uriEncodePath("/b/a b+c/ü"); got != "/b/a%20b%2Bc/%C3%BC" {
 		t.Fatalf("encoded path = %q", got)
+	}
+}
+
+func TestObjectMutations(t *testing.T) {
+	type call struct{ method, path, contentType, payload string }
+	var calls []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, call{
+			method: r.Method, path: r.URL.Path,
+			contentType: r.Header.Get("Content-Type"),
+			payload:     r.Header.Get("x-amz-content-sha256"),
+		})
+		if r.Method == "PUT" && r.URL.Path == "/newbucket/dir/a.txt" {
+			sum := sha256.Sum256(body)
+			if hex.EncodeToString(sum[:]) != r.Header.Get("x-amz-content-sha256") {
+				t.Errorf("payload hash does not match the body")
+			}
+			if string(body) != "hello" {
+				t.Errorf("body = %q", body)
+			}
+		}
+		if r.URL.Path == "/denied" {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `<Error><Code>AccessDenied</Code></Error>`)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer srv.Close()
+
+	cfg := Config{Endpoint: srv.URL, AccessKey: "key", SecretKey: "secret"}
+	ctx := context.Background()
+	if err := CreateBucket(ctx, cfg, "newbucket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := PutObject(ctx, cfg, "newbucket", "dir/a.txt", "text/plain", []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteObject(ctx, cfg, "newbucket", "dir/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteBucket(ctx, cfg, "newbucket"); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []call{
+		{method: "PUT", path: "/newbucket", payload: emptyPayload},
+		{method: "PUT", path: "/newbucket/dir/a.txt", contentType: "text/plain", payload: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"},
+		{method: "DELETE", path: "/newbucket/dir/a.txt", payload: emptyPayload},
+		{method: "DELETE", path: "/newbucket", payload: emptyPayload},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for i := range want {
+		if calls[i].method != want[i].method || calls[i].path != want[i].path ||
+			calls[i].payload != want[i].payload {
+			t.Fatalf("call %d = %+v, want %+v", i, calls[i], want[i])
+		}
+		if want[i].contentType != "" && calls[i].contentType != want[i].contentType {
+			t.Fatalf("call %d content type = %q", i, calls[i].contentType)
+		}
+	}
+
+	if err := DeleteBucket(ctx, cfg, "denied"); err == nil ||
+		!strings.Contains(err.Error(), "AccessDenied") {
+		t.Fatalf("denied delete error = %v", err)
 	}
 }

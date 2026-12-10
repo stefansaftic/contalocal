@@ -381,3 +381,85 @@ func TestObjectStorageBrowser(t *testing.T) {
 		}
 	}
 }
+
+func TestObjectStorageBrowserWrites(t *testing.T) {
+	var uploaded, contentType string
+	var deleted []string
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PUT" && r.URL.Path == "/newbucket":
+			w.WriteHeader(204)
+		case r.Method == "DELETE" && r.URL.Path == "/newbucket":
+			w.WriteHeader(204)
+		case r.Method == "PUT" && r.URL.Path == "/backups/up.txt":
+			body, _ := io.ReadAll(r.Body)
+			uploaded, contentType = string(body), r.Header.Get("Content-Type")
+			w.WriteHeader(204)
+		case r.Method == "DELETE" && r.URL.Path == "/backups/dir/a.txt":
+			deleted = append(deleted, r.URL.Path)
+			w.WriteHeader(204)
+		case r.URL.Path == "/backups":
+			w.WriteHeader(409)
+			fmt.Fprint(w, `<Error><Code>BucketAlreadyOwnedByYou</Code></Error>`)
+		case r.URL.Path == "/nonempty":
+			w.WriteHeader(409)
+			fmt.Fprint(w, `<Error><Code>BucketNotEmpty</Code></Error>`)
+		default:
+			t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer gateway.Close()
+
+	cfg := config.Config{TenantID: "DE", CustomerID: "1", S3URL: gateway.URL, S3AccessKey: "key", S3SecretKey: "secret"}
+	c := newObjectStorageClient(t, cfg)
+
+	send := func(method, path, body, ctype string) int {
+		t.Helper()
+		req, err := http.NewRequest(method, c.ts.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ctype != "" {
+			req.Header.Set("Content-Type", ctype)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := send("PUT", "/_contalocal/s3/buckets/newbucket", "", ""); code != 204 {
+		t.Fatalf("create bucket: %d", code)
+	}
+	if code := send("PUT", "/_contalocal/s3/buckets/backups/object?key=up.txt", "payload", "text/plain"); code != 204 {
+		t.Fatalf("upload: %d", code)
+	}
+	if uploaded != "payload" || contentType != "text/plain" {
+		t.Fatalf("uploaded %q as %q", uploaded, contentType)
+	}
+	if code := send("DELETE", "/_contalocal/s3/buckets/backups/object?key=dir%2Fa.txt", "", ""); code != 204 {
+		t.Fatalf("delete object: %d", code)
+	}
+	if len(deleted) != 1 || deleted[0] != "/backups/dir/a.txt" {
+		t.Fatalf("deleted = %v", deleted)
+	}
+	if code := send("DELETE", "/_contalocal/s3/buckets/newbucket", "", ""); code != 204 {
+		t.Fatalf("delete bucket: %d", code)
+	}
+
+	if code := send("PUT", "/_contalocal/s3/buckets/backups", "", ""); code != 409 {
+		t.Fatalf("duplicate bucket: %d", code)
+	}
+	if code := send("DELETE", "/_contalocal/s3/buckets/nonempty", "", ""); code != 409 {
+		t.Fatalf("non-empty bucket: %d", code)
+	}
+	if code := send("PUT", "/_contalocal/s3/buckets/backups/object", "x", "text/plain"); code != 400 {
+		t.Fatalf("missing key: %d", code)
+	}
+	if code := send("PUT", "/_contalocal/s3/buckets/Bad_Bucket/object?key=x", "x", "text/plain"); code != 400 {
+		t.Fatalf("bad bucket: %d", code)
+	}
+}
