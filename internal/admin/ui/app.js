@@ -629,9 +629,8 @@ const objectsUrl = (bucket, prefix, token) => {
   if (token) q.set('continuation-token', token);
   return '/_contalocal/s3/buckets/' + encodeURIComponent(bucket) + '/objects?' + q.toString();
 };
-const downloadUrl = (bucket, key) =>
+const objectUrl = (bucket, key) =>
   '/_contalocal/s3/buckets/' + encodeURIComponent(bucket) + '/object?key=' + encodeURIComponent(key);
-
 function gatewayHint(err) {
   return '<div class="card"><p><strong>The S3 gateway is not reachable.</strong></p>' +
     '<p class="muted">Buckets and objects live in s3gw. Start it with <code>make s3</code> or ' +
@@ -658,7 +657,8 @@ function objectRows(bucket, page, prefix) {
   const objects = (page.objects || []).map((o) =>
     '<tr><td class="mono">' + esc(o.key.slice(cut)) + (o.etag ? '<div class="muted small mono">' + esc(o.etag) + '</div>' : '') + '</td>' +
     '<td class="nowrap">' + esc(fmtSize(o.size)) + '</td><td class="nowrap">' + esc(fmtDate(o.lastModified)) + '</td>' +
-    '<td><a class="btn small" download href="' + esc(downloadUrl(bucket, o.key)) + '">Download</a></td></tr>').join('');
+    '<td><div class="actions"><a class="btn small" download href="' + esc(objectUrl(bucket, o.key)) + '">Download</a>' +
+    '<button class="btn small danger" data-act="bucket-delete-object" data-bucket="' + esc(bucket) + '" data-key="' + esc(o.key) + '">Delete</button></div></td></tr>').join('');
   return folders + objects;
 }
 
@@ -678,15 +678,17 @@ async function viewBuckets() {
   return {
     title: 'Buckets',
     subtitle: list.length + ' bucket(s) in the S3 gateway',
-    actions: '<a class="btn" href="#/storage">Object storage</a><button class="btn" data-act="refresh">Refresh</button>',
+    actions: '<a class="btn" href="#/storage">Object storage</a><button class="btn" data-act="refresh">Refresh</button>' +
+      '<button class="btn primary" data-act="bucket-create-open">New bucket</button>',
     body: list.length
       ? '<div class="card"><table><thead><tr><th>Bucket</th><th>Created</th><th></th></tr></thead><tbody>' +
         list.map((b) => '<tr class="clickable" data-href="#/buckets/' + encodeURIComponent(b.name) + '">' +
           '<td class="mono"><strong>' + esc(b.name) + '</strong></td>' +
           '<td class="nowrap">' + esc(fmtDate(b.creationDate)) + '</td>' +
-          '<td><a class="btn small" href="#/buckets/' + encodeURIComponent(b.name) + '">Browse</a></td></tr>').join('') +
-        '</tbody></table><p class="small muted" style="margin:12px 0 0">Read-only view of the gateway. Use <code>aws s3</code> or <code>rclone</code> to upload, copy or delete.</p></div>'
-      : empty('No buckets yet. Create one with aws s3 mb or rclone.'),
+          '<td><div class="actions"><a class="btn small" href="#/buckets/' + encodeURIComponent(b.name) + '">Browse</a>' +
+          '<button class="btn small danger" data-act="bucket-delete" data-name="' + esc(b.name) + '">Delete</button></div></td></tr>').join('') +
+        '</tbody></table><p class="small muted" style="margin:12px 0 0">Upload and delete from a bucket, or use <code>aws s3</code> / <code>rclone</code> for larger objects.</p></div>'
+      : empty('No buckets yet. Create one below or with aws s3 mb.'),
     after: bindTableRows,
   };
 }
@@ -707,7 +709,9 @@ async function viewBucket(bucket, prefix) {
   return {
     title: bucket,
     subtitle: 'Bucket contents' + (prefix ? ' · ' + prefix : ''),
-    actions: '<a class="btn" href="#/buckets">Buckets</a><button class="btn" data-act="refresh">Refresh</button>',
+    actions: '<a class="btn" href="#/buckets">Buckets</a>' +
+      '<button class="btn" data-act="bucket-upload-open" data-bucket="' + esc(bucket) + '" data-prefix="' + esc(prefix || '') + '">Upload</button>' +
+      '<button class="btn" data-act="refresh">Refresh</button>',
     body: '<div class="card">' +
       '<div class="toolbar" style="margin-bottom:8px"><span class="small">' + bucketCrumbs(bucket, prefix) + '</span><span class="spacer"></span>' +
       '<form data-form="bucket-filter" class="toolbar" style="margin:0">' +
@@ -720,7 +724,7 @@ async function viewBucket(bucket, prefix) {
           objectRows(bucket, page, prefix) + '</tbody></table>') +
       '<div class="toolbar" style="margin-top:10px;margin-bottom:0">' +
       (page.nextToken ? '<button class="btn small" data-act="bucket-more" data-bucket="' + esc(bucket) + '" data-prefix="' + esc(prefix || '') + '" data-token="' + esc(page.nextToken) + '">Load more</button>' : '') +
-      '<span class="small muted">Read-only. Use aws s3 or rclone to upload or delete.</span></div></div>',
+      '<span class="small muted">Console uploads are limited to 64 MB; use aws s3 or rclone for larger objects.</span></div></div>',
     after: bindTableRows,
   };
 }
@@ -729,6 +733,34 @@ onForm('bucket-filter', async (data) => {
   const bucket = data.bucket || '';
   const prefix = data.prefix || '';
   location.hash = '#/buckets/' + encodeURIComponent(bucket) + (prefix ? '?prefix=' + encodeURIComponent(prefix) : '');
+});
+
+onForm('bucket-create', async (data) => {
+  const name = (data.name || '').trim();
+  if (!name) throw new Error('Bucket name is required');
+  await api('/_contalocal/s3/buckets/' + encodeURIComponent(name), { method: 'PUT' });
+  toast('Bucket ' + name + ' created');
+  location.hash = '#/buckets/' + encodeURIComponent(name);
+});
+
+onForm('bucket-upload', async (data, form) => {
+  const file = form.querySelector('input[type=file]').files[0];
+  if (!file) throw new Error('Choose a file to upload');
+  const key = (data.prefix || '') + (data.key || file.name);
+  const res = await fetch(objectUrl(data.bucket, key), {
+    method: 'PUT',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+  if (!res.ok) {
+    let msg = res.status + ' ' + res.statusText;
+    try {
+      const body = await res.json();
+      if (body && body.message) msg = body.message;
+    } catch { /* not JSON */ }
+    throw new Error(msg);
+  }
+  toast('Uploaded ' + key);
 });
 
 /* ---------------- tags / secrets / iam / audits / api ---------------- */
@@ -781,24 +813,165 @@ async function viewSecrets() {
   };
 }
 
+function localeOptions(selected) {
+  return ['en', 'en-US', 'de', 'de-DE', 'es', 'es-ES', 'pt', 'pt-BR']
+    .map((l) => '<option' + (l === selected ? ' selected' : '') + '>' + l + '</option>').join('');
+}
+
+function userForm(u) {
+  const edit = !!u;
+  const roleIDs = ((u && u.roles) || []).map((r) => Number(r.roleId));
+  const roles = state.cache.roles || [];
+  return '<form data-form="user-save" data-id="' + (edit ? esc(u.userId) : '') + '">' +
+    '<div class="form-grid">' +
+    '<div class="field"><label>First name</label><input name="firstName" value="' + esc(u ? u.firstName : '') + '" required></div>' +
+    '<div class="field"><label>Last name</label><input name="lastName" value="' + esc(u ? u.lastName : '') + '" required></div>' +
+    '<div class="field span-2"><label>Email</label><input name="email" type="email" value="' + esc(u ? u.email : '') + '"' + (edit ? ' disabled' : ' required') + '></div>' +
+    '<div class="field"><label>Locale</label><select name="locale">' + localeOptions(u ? u.locale : 'en') + '</select></div>' +
+    '<div class="field"><label>Status</label><label class="check"><input type="checkbox" name="enabled"' +
+    (!edit || u.enabled ? ' checked' : '') + (edit && u.owner ? ' disabled' : '') + '> Enabled</label></div>' +
+    '<div class="field span-2"><label>Roles</label><div class="checks">' +
+    (roles.map((r) => '<label class="check"><input type="checkbox" name="roles" value="' + esc(r.roleId) + '"' +
+      (roleIDs.includes(Number(r.roleId)) ? ' checked' : '') + '> ' + esc(r.name) + '</label>').join('') ||
+      '<span class="muted small">No roles defined</span>') +
+    '</div></div></div>' +
+    '<div class="form-actions"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+    '<button class="btn primary" type="submit">' + (edit ? 'Save' : 'Create') + '</button></div></form>';
+}
+
+function permissionRow(p) {
+  const perm = p || { apiName: '', actions: ['READ'], resources: [] };
+  const actions = ['CREATE', 'READ', 'UPDATE', 'DELETE'].map((a) =>
+    '<label class="check"><input type="checkbox" name="action" value="' + a + '"' +
+    ((perm.actions || []).includes(a) ? ' checked' : '') + '> ' + a + '</label>').join('');
+  const catalogue = state.cache.apiPermissions || [];
+  const options = catalogue.length
+    ? catalogue.map((c) => '<option value="' + esc(c.apiName) + '"' +
+        (c.apiName === perm.apiName ? ' selected' : '') + '>' + esc(c.apiName) + '</option>').join('')
+    : '<option value="' + esc(perm.apiName || '') + '">' + esc(perm.apiName || '(catalogue unavailable)') + '</option>';
+  const selected = (perm.resources || []).map((r) => Number(r.tagId ?? r));
+  const tags = (state.cache.tags || []).map((t) =>
+    '<option value="' + esc(t.tagId) + '"' + (selected.includes(Number(t.tagId)) ? ' selected' : '') + '>' + esc(t.name) + '</option>').join('');
+  return '<div class="perm-row">' +
+    '<div class="field"><label>API</label><select name="apiName">' + options + '</select></div>' +
+    '<div class="field"><label>Actions</label><div class="checks">' + actions + '</div></div>' +
+    '<div class="field"><label>Tags (used when "access all resources" is off)</label>' +
+    '<select name="tags" multiple size="3">' + (tags || '<option disabled>no tags defined</option>') + '</select></div>' +
+    '<div><button type="button" class="btn small danger" data-act="role-perm-remove">Remove</button></div></div>';
+}
+
+function roleModal(role) {
+  const rows = role && role.permissions && role.permissions.length
+    ? role.permissions.map(permissionRow).join('')
+    : permissionRow(null);
+  modal(role ? 'Edit role' : 'New role',
+    '<form data-form="role-save" data-id="' + (role ? esc(role.roleId) : '') + '">' +
+    '<div class="form-grid">' +
+    '<div class="field"><label>Name</label><input name="name" value="' + esc(role ? role.name : '') + '" required></div>' +
+    '<div class="field"><label>Options</label>' +
+    '<label class="check"><input type="checkbox" name="admin"' + (role && role.admin ? ' checked' : '') + '> Admin (full access)</label>' +
+    '<label class="check"><input type="checkbox" name="accessAllResources"' +
+    (!role || role.accessAllResources ? ' checked' : '') + '> Access all resources</label></div>' +
+    '</div><h3>Permissions</h3><div id="role-perms">' + rows + '</div>' +
+    '<button type="button" class="btn small" data-act="role-perm-add">Add permission</button>' +
+    '<div class="form-actions"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+    '<button class="btn primary" type="submit">Save</button></div></form>', { wide: true });
+}
+
 async function viewIAM() {
-  const [users, roles] = await Promise.all([api('/v1/users?size=100'), api('/v1/roles?size=100')]);
+  const [usersRes, rolesRes, tagsRes, page1, page2] = await Promise.all([
+    api('/v1/users?size=100'),
+    api('/v1/roles?size=100'),
+    // Tags and the permission catalogue are optional for the editor.
+    api('/v1/tags?size=100').catch(() => ({ data: [] })),
+    api('/v1/roles/api-permissions?size=100&page=1').catch(() => ({ data: [] })),
+    api('/v1/roles/api-permissions?size=100&page=2').catch(() => ({ data: [] })),
+  ]);
+  const users = many(usersRes), roles = many(rolesRes);
+  state.cache.users = users;
+  state.cache.roles = roles;
+  state.cache.tags = many(tagsRes);
+  state.cache.apiPermissions = many(page1).concat(many(page2));
+
+  const usersBody = users.length
+    ? '<table><thead><tr><th>Email</th><th>Name</th><th>Enabled</th><th>Roles</th><th></th></tr></thead><tbody>' +
+      users.map((u) => '<tr><td class="mono">' + esc(u.email) + '</td>' +
+        '<td>' + esc((u.firstName || '') + ' ' + (u.lastName || '')) + '</td>' +
+        '<td>' + (u.enabled ? 'yes' : 'no') + '</td>' +
+        '<td>' + (u.roles || []).map((r) => '<span class="badge">' + esc(r.name || ('#' + r.roleId)) + '</span>').join(' ') +
+          (u.owner ? ' <span class="badge">owner</span>' : '') + '</td>' +
+        '<td><div class="actions"><button class="btn small" data-act="user-edit" data-id="' + esc(u.userId) + '">Edit</button>' +
+        (u.owner ? '' : '<button class="btn small danger" data-act="user-delete" data-id="' + esc(u.userId) + '">Delete</button>') +
+        '</div></td></tr>').join('') + '</tbody></table>'
+    : '<p class="muted small">No users yet.</p>';
+
+  const rolesBody = roles.length
+    ? '<table><thead><tr><th>Name</th><th>Type</th><th>Admin</th><th>All resources</th><th>Permissions</th><th></th></tr></thead><tbody>' +
+      roles.map((r) => '<tr><td><strong>' + esc(r.name) + '</strong></td><td>' + esc(r.type) + '</td>' +
+        '<td>' + (r.admin ? 'yes' : 'no') + '</td><td>' + (r.accessAllResources ? 'yes' : 'no') + '</td>' +
+        '<td>' + ((r.permissions || []).length ? (r.permissions || []).length + ' rule(s)' : '—') + '</td>' +
+        '<td><div class="actions">' + (r.type === 'default'
+          ? '<span class="muted small">locked</span>'
+          : '<button class="btn small" data-act="role-edit" data-id="' + esc(r.roleId) + '">Edit</button>' +
+            '<button class="btn small danger" data-act="role-delete" data-id="' + esc(r.roleId) + '">Delete</button>') +
+        '</div></td></tr>').join('') + '</tbody></table>'
+    : '<p class="muted small">No roles yet.</p>';
+
   return {
     title: 'Users & roles',
-    subtitle: many(users).length + ' user(s) · ' + many(roles).length + ' role(s)',
-    actions: '<button class="btn" data-act="refresh">Refresh</button>',
-    body:
-      '<div class="card"><h2>Users</h2><table><thead><tr><th>Email</th><th>Name</th><th>Enabled</th><th>Owner</th><th>Roles</th></tr></thead><tbody>' +
-      many(users).map((u) => '<tr><td class="mono">' + esc(u.email) + '</td><td>' + esc((u.firstName || '') + ' ' + (u.lastName || '')) + '</td>' +
-        '<td>' + (u.enabled ? 'yes' : 'no') + '</td><td>' + (u.owner ? 'yes' : 'no') + '</td>' +
-        '<td>' + (u.roles || []).map((r) => '<span class="badge">#' + esc(r.roleId ?? r) + '</span>').join(' ') + '</td></tr>').join('') +
-      '</tbody></table></div>' +
-      '<div class="card" style="margin-top:16px"><h2>Roles</h2><table><thead><tr><th>Name</th><th>Type</th><th>Admin</th><th>All resources</th></tr></thead><tbody>' +
-      many(roles).map((r) => '<tr><td><strong>' + esc(r.name) + '</strong></td><td>' + esc(r.type) + '</td>' +
-        '<td>' + (r.admin ? 'yes' : 'no') + '</td><td>' + (r.accessAllResources ? 'yes' : 'no') + '</td></tr>').join('') +
-      '</tbody></table></div>',
+    subtitle: users.length + ' user(s) · ' + roles.length + ' role(s)',
+    actions: '<button class="btn" data-act="refresh">Refresh</button>' +
+      '<button class="btn" data-act="user-create-open">New user</button>' +
+      '<button class="btn primary" data-act="role-create-open">New role</button>',
+    body: '<div class="card"><h2>Users</h2>' + usersBody + '</div>' +
+      '<div class="card" style="margin-top:16px"><h2>Roles</h2>' + rolesBody +
+      '<p class="small muted" style="margin:12px 0 0">Role permissions are enforced when <code>CONTA_LOCAL_STRICT_AUTH=true</code>. ' +
+      'Tag selections narrow concrete-resource operations; list and create endpoints are not filtered.</p></div>',
   };
 }
+
+onForm('user-save', async (data, form) => {
+  const id = form.dataset.id;
+  const roles = [...form.querySelectorAll('input[name=roles]:checked')].map((i) => Number(i.value));
+  const body = {
+    firstName: data.firstName,
+    lastName: data.lastName,
+    enabled: form.querySelector('input[name=enabled]').checked,
+    totp: false,
+    locale: data.locale,
+    roles,
+  };
+  if (id) {
+    await api('/v1/users/' + encodeURIComponent(id), { method: 'PATCH', body });
+    toast('User updated');
+  } else {
+    await api('/v1/users', { method: 'POST', body: { ...body, email: data.email } });
+    toast('User created');
+  }
+});
+
+onForm('role-save', async (data, form) => {
+  const id = form.dataset.id;
+  const all = form.querySelector('input[name=accessAllResources]').checked;
+  const permissions = [...form.querySelectorAll('.perm-row')].map((row) => ({
+    apiName: row.querySelector('select[name=apiName]').value,
+    actions: [...row.querySelectorAll('input[name=action]:checked')].map((i) => i.value),
+    resources: all ? [] : [...row.querySelector('select[name=tags]').selectedOptions].map((o) => Number(o.value)),
+  })).filter((p) => p.apiName && p.actions.length);
+  const body = {
+    name: data.name,
+    admin: form.querySelector('input[name=admin]').checked,
+    accessAllResources: all,
+    permissions,
+  };
+  if (id) {
+    await api('/v1/roles/' + encodeURIComponent(id), { method: 'PUT', body });
+    toast('Role updated');
+  } else {
+    await api('/v1/roles', { method: 'POST', body });
+    toast('Role created');
+  }
+});
 
 async function viewAudits() {
   const kind = state.cache.auditKind || 'instances';
@@ -816,7 +989,9 @@ async function viewAudits() {
         ? '<table><thead><tr><th>When</th><th>Action</th><th>Object</th><th>By</th><th>Changes</th></tr></thead><tbody>' +
           list.map((a) => '<tr><td class="nowrap">' + esc(fmtDate(a.timestamp)) + '</td><td><span class="badge">' + esc(a.action) + '</span></td>' +
             '<td class="mono small">' + esc(objectOf(a)) + '</td><td class="mono small">' + esc(a.username || a.changedBy) + '</td>' +
-            '<td><details><summary class="small muted">view</summary><pre class="json">' + esc(JSON.stringify(a.changes && a.changes.new ? a.changes.new : {}, null, 2)) + '</pre></details></td></tr>').join('') +
+            '<td><details><summary class="small muted">view</summary><pre class="json">' +
+              esc(JSON.stringify({ prev: a.changes && a.changes.prev, new: a.changes && a.changes.new }, null, 2)) +
+              '</pre></details></td></tr>').join('') +
           '</tbody></table>'
         : '<p class="muted small">No audit entries for this service yet.</p>') + '</div>',
     after: () => {
@@ -1169,6 +1344,68 @@ const actions = {
     if (rows) rows.insertAdjacentHTML('beforeend', objectRows(el.dataset.bucket, res, el.dataset.prefix));
     if (res.nextToken) el.dataset.token = res.nextToken;
     else el.remove();
+  },
+  'bucket-create-open': () => modal('New bucket',
+    '<form data-form="bucket-create"><div class="field"><label>Name</label>' +
+    '<input name="name" required placeholder="backups"></div>' +
+    '<p class="small muted">Lowercase letters, numbers, dots and hyphens; 3-63 characters.</p>' +
+    '<div class="form-actions"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+    '<button class="btn primary" type="submit">Create</button></div></form>'),
+  'bucket-delete': async (el) => {
+    const name = el.dataset.name;
+    if (!confirm('Delete bucket ' + name + '? It must be empty.')) return;
+    await api('/_contalocal/s3/buckets/' + encodeURIComponent(name), { method: 'DELETE' });
+    toast('Bucket deleted');
+    location.hash = '#/buckets';
+    render();
+  },
+  'bucket-upload-open': (el) => modal('Upload object',
+    '<form data-form="bucket-upload">' +
+    '<input type="hidden" name="bucket" value="' + esc(el.dataset.bucket) + '">' +
+    '<input type="hidden" name="prefix" value="' + esc(el.dataset.prefix || '') + '">' +
+    '<div class="field"><label>File</label><input type="file" name="file" required></div>' +
+    '<div class="field"><label>Key (optional, defaults to the file name)</label>' +
+    '<input name="key" placeholder="path/to/object"></div>' +
+    '<p class="small muted">Uploads through the console are limited to 64 MB. Use <code>aws s3</code> or <code>rclone</code> for larger objects.</p>' +
+    '<div class="form-actions"><button type="button" class="btn" data-act="close-modal">Cancel</button>' +
+    '<button class="btn primary" type="submit">Upload</button></div></form>'),
+  'bucket-delete-object': async (el) => {
+    const key = el.dataset.key;
+    if (!confirm('Delete object ' + key + '?')) return;
+    await api(objectUrl(el.dataset.bucket, key), { method: 'DELETE' });
+    toast('Object deleted');
+    render();
+  },
+
+  'user-create-open': () => modal('New user', userForm(null), { wide: true }),
+  'user-edit': (el) => {
+    const user = (state.cache.users || []).find((u) => String(u.userId) === String(el.dataset.id));
+    if (user) modal('Edit user', userForm(user), { wide: true });
+  },
+  'user-delete': async (el) => {
+    if (!confirm('Delete this user?')) return;
+    await api('/v1/users/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+    toast('User deleted');
+    render();
+  },
+  'role-create-open': () => roleModal(null),
+  'role-edit': (el) => {
+    const role = (state.cache.roles || []).find((r) => String(r.roleId) === String(el.dataset.id));
+    if (role) roleModal(role);
+  },
+  'role-delete': async (el) => {
+    if (!confirm('Delete this role?')) return;
+    await api('/v1/roles/' + encodeURIComponent(el.dataset.id), { method: 'DELETE' });
+    toast('Role deleted');
+    render();
+  },
+  'role-perm-add': () => {
+    const host = document.getElementById('role-perms');
+    if (host) host.insertAdjacentHTML('beforeend', permissionRow(null));
+  },
+  'role-perm-remove': (el) => {
+    const row = el.closest('.perm-row');
+    if (row) row.remove();
   },
 
   'tag-create-open': () => modal('New tag',

@@ -225,3 +225,13 @@ pre.json { background: #0e1530; border: 1px solid var(--line); border-radius: 8p
   .kv { grid-template-columns: 1fr; }
   .rule-row { grid-template-columns: 1fr 1fr; }
 }
+
+/* ---------- permissions editor ---------- */
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+label.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+.checks label.check { margin-right: 4px; }
+.perm-row {
+  display: grid; gap: 10px; padding: 12px; margin-bottom: 10px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2);
+}
+.perm-row select[multiple] { min-height: 64px; }
