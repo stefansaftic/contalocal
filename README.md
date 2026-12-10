@@ -10,7 +10,7 @@
 
 An **unofficial, Apache-2.0** local emulator of the [Contabo API](https://api.contabo.com), in the spirit of LocalStack and Floci. Develop and test Terraform, `cntb` and SDK integrations without touching real infrastructure - with **real Docker-backed VPS guests**, dual-stack addressing, enforced firewalls, private networks, DNS and an S3 gateway.
 
-> Status: early but usable. 142 operations across the services below; anything else under `/v1/` answers `501` and names the missing operation.
+> Status: early but usable. 156 operations across the services below; every route shape in the OpenAPI spec bundled with `cntb` 1.7 is implemented, and anything else under `/v1/` answers `501` and names the missing operation.
 
 [Overview](#overview) · [Quick start](#quick-start) · [Web console](#web-console) · [Point your clients here](#point-your-clients-here) · [Supported API areas](#supported-api-areas) · [Real workloads](#real-workloads-docker-runtime) · [Configuration](#configuration-environment) · [Labs](#labs) · [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
 
@@ -90,7 +90,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "x-request-id: $(uuidgen)" \
 
 ## Supported API areas
 
-Live list: `GET /_contalocal/coverage` (142 operations), also shown in the console's **API coverage** page.
+Live list: `GET /_contalocal/coverage` (156 operations), also shown in the console's **API coverage** page.
 
 | Service   | Operations                                         |
 |-----------|----------------------------------------------------|
@@ -104,11 +104,12 @@ Live list: `GET /_contalocal/coverage` (142 operations), also shown in the conso
 | `roles` | CRUD, real api-permissions list. Seeds the seven real default roles (Full Access, S3 Read, S3 Read and Write, Billing, Technician, Abuse & Fraud, Invoice; 403 on change). Tag-scoped permissions are validated. **Roles are stored but never enforced**: any valid token can call any endpoint |
 | `firewalls` | CRUD, PUT rules, assign/unassign instances, the 34 real preset rules. Rules are validated (protocol, ports/ranges, CIDRs) and the real default "Block all traffic" rule is appended. Assigned rules are **enforced inside the guest** with stateful `iptables`/`ip6tables` chains hooked into INPUT, re-applied on every change and at boot, and removed when the firewall is deactivated, unassigned or deleted. An instance belongs to one firewall at a time |
 | `data-centers` | `GET /v1/data-centers` with the 15 real data centers, their capabilities and `s3Url` values (used by `cntb get datacenters`) |
-| `object-storages` | The object-storage ordering/metadata API (`/v1/object-storages`): list/create/get, rename, resize/autoscaling, usage stats and cancel. One storage per region (`EU`, `US-central`, `SIN`). Also serves `GET /v1/users/{userId}/object-storages/credentials` with the local gateway's key pair (rotation returns 501). The returned `s3Url` points at the local S3 gateway (`CONTA_LOCAL_S3_URL`). The actual S3 API is **s3gw** (Ceph RGW), not emulated by this process |
+| `object-storages` | The object-storage ordering/metadata API (`/v1/object-storages`): list/create/get, rename, resize/autoscaling, usage stats and cancel. Usage statistics are read live from the gateway (SigV4 listing of buckets and objects). One storage per region (`EU`, `US-central`, `SIN`). Also serves `GET /v1/users/{userId}/object-storages/credentials` with the local gateway's key pair (rotation returns 501). The returned `s3Url` points at the local S3 gateway (`CONTA_LOCAL_S3_URL`). The actual S3 API is **s3gw** (Ceph RGW), not emulated by this process |
 | `audits` | Audit trail for tags, tag assignments, secrets, private networks, VIPs, users, roles, firewalls, instances, instance actions, images, snapshots, DNS zones, DNS records, object storages, domains and handles (the matching `/audits` endpoints). Recorded by a middleware from successful POST/PUT/PATCH/DELETE calls, so it is stateful and survives restarts with the SQLite store. `changes.new` holds the request body (secret values redacted); `changes.prev` holds the stored resource as it was before the change; `changedBy` resolves the caller's token to a user when possible (the seeded owner otherwise). DNS bulk-delete is not audited. Enable it together with the services you want audited |
 | `vips` | list/get, assign/unassign to instances. A pool of 5 documentation-range IPs (203.0.113.11-15) is seeded on first use, since the real API cannot create VIPs. Metadata only: the address is not added to the container. Instance removal releases the VIP. |
 | `me` | `/v1/me/accounts`, make-default and switch-account. One tenant/customer; switch-account mints a working token for an existing user |
 | `domains` | Domains and handles: list/create/get/update, cancel/revoke, auth code, transfer-out confirm/revoke, handle CRUD + default, and the domain availability check. Metadata only: no registrar is contacted and no DNS zone is created automatically |
+| `troubleshooting` | Checks, check collections, remedies and the check-collection templates they reference. Checks are evaluated synchronously from the emulated instance state (status, snapshots, firewall assignment) instead of being queued for the provider's agent; remedies are recorded, not executed. Reports the real status values (`queued`, `running`, `skipped`, `cancelled`, `failed`, `warn`, `successful`), supports nested collection templates, and filters with `excludeCheckStatuses` |
 | `dns` | PTR records (list/get/create/update/delete) and DNS zones with their records. Every instance automatically gets PTRs for its primary IPv4 and IPv6 pointing at `<name>.<instance domain>` (default `contalocal.internal`) with TTL 86400; they are removed when the instance is cancelled. As in the real API, PTR create/delete accept IPv6 only. Zones support list/create/get/delete and are seeded with the three ContaLocal NS records (`ns1`/`ns2`/`ns3.contalocal.internal`). Records support list/create/update/delete/bulk delete for `A`, `AAAA`, `CAA`, `CNAME`, `MX`, `SRV` and `TXT`; `NS`/`SOA` are emulator-managed. A small authoritative DNS server on UDP/TCP `127.0.0.1:15353` answers instance `A`/`AAAA`, `PTR`, and the records, `SOA` and `NS` of every zone |
 
 Instances move through `provisioning -> installing -> running` with a configurable delay. With a container engine reachable they are **real workloads** (see below); otherwise they are metadata-only. `GET .../products/available` returns an empty list (matching the real V153 instance). `GET .../regionChange/check` returns `204`, and `POST .../regionChange` accepts `{region, method}` and applies the new region/data center immediately while returning a ticket number. The `upgrade` endpoint accepts the `privateNetworking` and `backup` add-ons; an `offerId` field returns `501` because the real API has no product-upgrade endpoint.
@@ -333,7 +334,7 @@ Real-client notes:
 - OpenTofu 1.13 + `hayone1/contabo` 0.3.4: DNS zones and all record types, object storage and bucket create/read, rename, resize/autoscaling, a no-drift plan and destroy of DNS/bucket work. `terraform destroy` of the object storage fails client-side (`cancelObjectStorageRequest is required`), the same class of generated-client bug as `terraform destroy` of an instance; cancel with `cntb cancel objectStorage <id>` and `tofu state rm`.
 - Region change has no cntb or Terraform surface; it remains covered by the API and Go tests.
 
-Limitations: usage statistics are not live (`usedSpaceTB` and `numberOfObjects` are `0`), cancelling records a date rather than deleting data, and the metadata API allows one storage per region. s3gw does not implement bucket policies, IAM/STS or replication; bucket logging is unsupported, matching ContaLocal's documented limitation. The s3gw project's tagged releases stopped in 2023; the image is a stable Ceph RGW build but is not actively developed. The S3 credentials are the gateway's fixed `test`/`test` pair; changing `CONTA_LOCAL_S3_ACCESS_KEY`/`CONTA_LOCAL_S3_SECRET_KEY` only changes what the emulator injects, not the gateway.
+Limitations: usage statistics are read from the gateway with SigV4, so they need the gateway running and its CA (`CONTA_LOCAL_S3_CA`, default `certs/ca.crt`); the gateway is a single endpoint, so every subscription reports the same gateway-wide totals, and the figures are `0` while it is down. Cancelling records a date rather than deleting data, and the metadata API allows one storage per region. s3gw does not implement bucket policies, IAM/STS or replication; bucket logging is unsupported, matching ContaLocal's documented limitation. The s3gw project's tagged releases stopped in 2023; the image is a stable Ceph RGW build but is not actively developed. The S3 credentials are the gateway's fixed `test`/`test` pair; changing `CONTA_LOCAL_S3_ACCESS_KEY`/`CONTA_LOCAL_S3_SECRET_KEY` only changes what the emulator injects, not the gateway.
 
 Limits of the approximation:
 - Containers share the host kernel; there is no real VM, disk image or boot process. Even the systemd guest shares the Docker host kernel and is privileged. `userData` is delivered through a NoCloud seed and executed once by cloud-init (shell scripts and cloud-config); there is no `169.254.169.254` metadata service, matching real VPS deployments, which also uses a NoCloud/ConfigDrive seed.
@@ -350,6 +351,11 @@ Emulator behaviour that differs from the real API:
 - Actions return `409` while an instance is busy or in the wrong state (e.g. `start` on a running instance).
 - Custom images are accepted without a product or add-on. The real API returns `402` until the account has a product that supports custom images; the emulator keeps the local create flow working and never fetches the URL. Real images report `downloading` → `downloaded` and get their size from the source; the emulator reports `downloaded` immediately with size 0. The quota defaults to 25 GB (`CONTA_LOCAL_IMAGE_QUOTA_MB`). The real image PATCH response duplicates the id in `_links.self`; the emulator returns the correct single-id URL.
 - List pagination follows the real API: `size` is capped at 100, `size=0` is accepted (with `totalPages: null`), empty results have `totalPages: 0`, and `_links` always contains `previous`/`next`/`last` (empty strings when unused). Error bodies are `{statusCode, message}` without an `error` field.
+- **Roles are stored and validated but never enforced**: any valid token can call any endpoint, including with `CONTA_LOCAL_STRICT_AUTH=true` (which only tightens the token endpoint).
+- **Domains and handles are metadata only.** Handles referenced by a domain must exist, and a handle in use cannot be deleted, but no registrar is contacted and no DNS zone is created. Uppercase domain names are normalised to lowercase.
+- **VIPs are metadata only**: the seeded documentation-range address is not added to the container's network namespace.
+- **Troubleshooting checks run synchronously** while the real agent queues them, so a `POST` already returns a terminal `status`. Checks inspect the emulated instance state (status, snapshots, firewall assignment) rather than pinging the guest, and remedies are recorded without restarting or detaching anything. Cancelling a finished check still returns `200` with `cancelled`.
+- **Object-storage usage totals are gateway-wide** (bucket and object sizes read with SigV4) because s3gw is a single endpoint, not one gateway per region; they are `0` when the gateway is unreachable.
 
 
 ## Compatibility with official clients
@@ -433,9 +439,9 @@ configurations with no committed provider binaries, lock files or state, so
 Coverage is tracked live at `GET /_contalocal/coverage`. Planned, in rough order:
 
 - RBAC enforcement (roles are stored and validated, never checked)
-- troubleshooting endpoints (checks, collections, remedies)
 - S3 bucket/object browsing in the console (the data plane is s3gw)
 - Windows images (no container mapping yet)
+- a pinned, dated OpenAPI snapshot with a parity test (the spec bundled with `cntb` 1.7 is stale in places)
 
 ## Development
 
