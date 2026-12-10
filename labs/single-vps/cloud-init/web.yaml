@@ -1,6 +1,8 @@
 #cloud-config
-# A plain container guest has no init system, so install and start nginx in
-# one runcmd step instead of using `packages:` + systemctl.
+# A plain container guest has no init system, so cloud-init installs and
+# starts everything itself instead of relying on systemd units.
+ssh_pwauth: false
+
 write_files:
   - path: /usr/local/share/contalocal/index.html
     permissions: "0644"
@@ -21,17 +23,168 @@ write_files:
           <p>The guest was created by OpenTofu through the Contabo-compatible
           API, joined an enforced firewall that allows only SSH and HTTP/S, and
           is reached through the emulator's edge proxy.</p>
-          <p>Replace this page with your own application, or point the firewall
-          at the ports your app listens on.</p>
+          <p>SSH is key-only with P-384 keys and a hybrid post-quantum key
+          exchange; HTTPS uses a P-384 ECDSA certificate. Replace this page
+          with your own application, or point the firewall at the ports your
+          app listens on.</p>
         </body>
       </html>
+
+  # The runtime writes 00-contalocal.conf at boot. This file sorts before it
+  # ("00-aaa" < "00-contalocal"), so the P-384-only, key-only policy wins.
+  - path: /etc/ssh/sshd_config.d/00-aaa-hardening.conf
+    permissions: "0644"
+    content: |
+      PermitRootLogin prohibit-password
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitEmptyPasswords no
+      AuthenticationMethods publickey
+      PubkeyAuthentication yes
+      HostKey /etc/ssh/ssh_host_ecdsa_key
+      HostKeyAlgorithms ecdsa-sha2-nistp384
+      PubkeyAcceptedAlgorithms ecdsa-sha2-nistp384
+      CASignatureAlgorithms ecdsa-sha2-nistp384
+      KexAlgorithms sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp384
+      Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+      MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+      AllowAgentForwarding no
+      AllowTcpForwarding no
+      PermitTunnel no
+      GatewayPorts no
+      X11Forwarding no
+      MaxAuthTries 3
+      MaxSessions 4
+      LoginGraceTime 20
+      ClientAliveInterval 300
+      ClientAliveCountMax 2
+      LogLevel VERBOSE
+
+  - path: /etc/nginx/snippets/contalocal-tls.conf
+    permissions: "0644"
+    content: |
+      ssl_certificate /etc/nginx/tls/server.crt;
+      ssl_certificate_key /etc/nginx/tls/server.key;
+      ssl_protocols TLSv1.2 TLSv1.3;
+      ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-SHA256;
+      ssl_prefer_server_ciphers off;
+      ssl_ecdh_curve secp384r1;
+      ssl_conf_command Groups ${tls_groups};
+      ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256;
+      ssl_session_cache shared:SSL:10m;
+      ssl_session_timeout 1d;
+      ssl_session_tickets off;
+      ssl_stapling off;
+
+  - path: /etc/nginx/snippets/contalocal-security.conf
+    permissions: "0644"
+    content: |
+      add_header X-Content-Type-Options nosniff always;
+      add_header X-Frame-Options DENY always;
+      add_header Referrer-Policy no-referrer always;
+      add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+      add_header Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+
+  - path: /etc/nginx/sites-available/contalocal
+    permissions: "0644"
+    content: |
+      server {
+          listen 80 default_server;
+          listen [::]:80 default_server;
+          server_name _;
+          server_tokens off;
+          client_max_body_size 1m;
+          root /var/www/html;
+          index index.html;
+          include /etc/nginx/snippets/contalocal-security.conf;
+
+          location / {
+              try_files $uri $uri/ =404;
+          }
+
+          location = /healthz {
+              access_log off;
+              default_type text/plain;
+              return 200 "ok\n";
+          }
+      }
+
+      server {
+          listen 443 ssl default_server;
+          listen [::]:443 ssl default_server;
+          server_name _;
+          server_tokens off;
+          client_max_body_size 1m;
+          root /var/www/html;
+          index index.html;
+          include /etc/nginx/snippets/contalocal-tls.conf;
+          include /etc/nginx/snippets/contalocal-security.conf;
+          add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+          location / {
+              try_files $uri $uri/ =404;
+          }
+
+          location = /healthz {
+              access_log off;
+              default_type text/plain;
+              return 200 "ok\n";
+          }
+      }
+
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    permissions: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Download-Upgradeable-Packages "1";
+      APT::Periodic::AutocleanInterval "7";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  - path: /etc/apt/apt.conf.d/51unattended-upgrades-local
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
 
 runcmd:
   - |
     set -eu
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends nginx
+    apt-get install -y --no-install-recommends nginx cron unattended-upgrades openssl
+
+    # A P-384 ECDSA host key, matching the P-384-only host key algorithms.
+    rm -f /etc/ssh/ssh_host_ecdsa_key /etc/ssh/ssh_host_ecdsa_key.pub
+    ssh-keygen -q -t ecdsa -b 384 -N '' -f /etc/ssh/ssh_host_ecdsa_key
+    chmod 600 /etc/ssh/ssh_host_ecdsa_key
+
+    # Self-signed P-384 certificate for the lab. Use your own CA or ACME in
+    # production.
+    install -d -m 0755 /etc/nginx/tls
+    host=$(hostname)
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 \
+      -keyout /etc/nginx/tls/server.key -out /etc/nginx/tls/server.crt \
+      -days 365 -nodes -subj "/CN=$host.server.localhost" \
+      -addext "subjectAltName=DNS:$host.server.localhost,DNS:$host,DNS:localhost,IP:127.0.0.1"
+    chmod 600 /etc/nginx/tls/server.key
+    chmod 644 /etc/nginx/tls/server.crt
+
     install -m 0644 /usr/local/share/contalocal/index.html /var/www/html/index.html
-    nginx -t
+    ln -sf /etc/nginx/sites-available/contalocal /etc/nginx/sites-enabled/contalocal
+    rm -f /etc/nginx/sites-enabled/default
+    if ! nginx -t; then
+      # OpenSSL on this image may not know the requested PQC group. Fall back
+      # to the P-384 profile so the service still starts.
+      sed -i 's|^ssl_conf_command Groups .*|ssl_conf_command Groups P-384:X25519;|' /etc/nginx/snippets/contalocal-tls.conf
+      nginx -t
+    fi
     nginx -s reload 2>/dev/null || nginx
+
+    service cron start 2>/dev/null || cron || true
+
+    # Pick up the P-384 host key and the key-only SSH policy.
+    if [ -f /run/sshd.pid ]; then
+      kill -HUP "$(cat /run/sshd.pid)" 2>/dev/null || true
+    else
+      pkill -HUP sshd 2>/dev/null || true
+    fi

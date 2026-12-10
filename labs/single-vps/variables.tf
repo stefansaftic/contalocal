@@ -54,11 +54,10 @@ variable "image_id" {
   default     = "d64d5c6c-9dda-4e38-8174-0ee282474d8a"
 }
 
-variable "root_password" {
-  description = "Root password stored as an API secret. Lab only. The API enforces its password policy (upper/lower case, and either one digit with two special characters or three digits with one special character)."
+variable "tls_groups" {
+  description = "OpenSSL groups for TLS 1.3, in preference order. P-384 first is the NSA CNSA baseline; the hybrid X25519MLKEM768 group requires OpenSSL 3.5 (Ubuntu 26.04) and is the post-quantum option."
   type        = string
-  default     = "Single-Vps1!!"
-  sensitive   = true
+  default     = "P-384:X25519"
 }
 
 variable "edge_port" {

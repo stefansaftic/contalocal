@@ -8,5 +8,5 @@
 # region             = "EU"
 # product_id         = "V153"
 # image_id           = "d64d5c6c-9dda-4e38-8174-0ee282474d8a" # Ubuntu 24.04
-# root_password      = "Single-Vps1!!"
+# tls_groups         = "P-384:X25519"
 # edge_port          = 8080

@@ -8,5 +8,9 @@ terraform {
       source  = "hayone1/contabo"
       version = "0.3.4"
     }
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
+    }
   }
 }
