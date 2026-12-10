@@ -37,8 +37,8 @@ A built-in console is served at **<http://contalocal.localhost:4580/>** (the roo
 - **Private networks**: create, inspect members and their `privateIpConfig`, attach/detach instances.
 - **Firewalls**: create, edit inbound rules in a table, add presets, save (applied to guests), attach/detach instances.
 - **DNS**: zones and record CRUD for every supported type.
-- **Object storage**: order, rename, cancel, and see the S3 endpoint (buckets/objects live in s3gw and are used with `aws s3`/`rclone`).
-- **Tags, secrets, users/roles, audit log, API coverage**.
+- **Object storage**: order, rename, cancel, see the S3 endpoint and usage, and browse the gateway's buckets and objects read-only (prefix navigation, pagination, object download).
+- **Tags, secrets, users/roles (permissions enforced in strict mode), audit log, API coverage**.
 
 Sign in with any credentials unless `CONTA_LOCAL_STRICT_AUTH=true`. The token is kept in the browser tab (`sessionStorage`), not in a cookie; the console is same-origin so there is no CORS setup. It is a local tool: it has the same auth as the API and should not be exposed to the internet. Disable it by listing services explicitly in `CONTA_LOCAL_SERVICES` without `admin`.
 
@@ -101,7 +101,7 @@ Live list: `GET /_contalocal/coverage` (156 operations), also shown in the conso
 | `snapshots` | create/list/get/patch/delete, rollback (shares the `instances` state machine; enable both) |
 | `private-networks` | CRUD, assign/unassign instances |
 | `users` | CRUD, e-mail flows (reset-password, resend-email-verification, mail-change, recovery-codes: accepted, no mail sent), sso-token, client, client-secret rotation (`PUT /v1/users/client/secret`; persisted, and used by strict auth), is-password-set. Seeds an owner user (`CONTA_LOCAL_API_USER`). S3 credentials are served by `object-storages` (fixed local key pair) |
-| `roles` | CRUD, real api-permissions list. Seeds the seven real default roles (Full Access, S3 Read, S3 Read and Write, Billing, Technician, Abuse & Fraud, Invoice; 403 on change). Tag-scoped permissions are validated. **Roles are stored but never enforced**: any valid token can call any endpoint |
+| `roles` | CRUD, real api-permissions list. Seeds the seven real default roles (Full Access, S3 Read, S3 Read and Write, Billing, Technician, Abuse & Fraud, Invoice; 403 on change). Permissions are enforced when `CONTA_LOCAL_STRICT_AUTH=true`: each operation is checked against the caller's roles by `apiName` and action (CREATE/READ/UPDATE/DELETE), with `admin` roles and the account owner bypassing the check. Tag-scoped resources are stored and validated but not applied |
 | `firewalls` | CRUD, PUT rules, assign/unassign instances, the 34 real preset rules. Rules are validated (protocol, ports/ranges, CIDRs) and the real default "Block all traffic" rule is appended. Assigned rules are **enforced inside the guest** with stateful `iptables`/`ip6tables` chains hooked into INPUT, re-applied on every change and at boot, and removed when the firewall is deactivated, unassigned or deleted. An instance belongs to one firewall at a time |
 | `data-centers` | `GET /v1/data-centers` with the 15 real data centers, their capabilities and `s3Url` values (used by `cntb get datacenters`) |
 | `object-storages` | The object-storage ordering/metadata API (`/v1/object-storages`): list/create/get, rename, resize/autoscaling, usage stats and cancel. Usage statistics are read live from the gateway (SigV4 listing of buckets and objects). One storage per region (`EU`, `US-central`, `SIN`). Also serves `GET /v1/users/{userId}/object-storages/credentials` with the local gateway's key pair (rotation returns 501). The returned `s3Url` points at the local S3 gateway (`CONTA_LOCAL_S3_URL`). The actual S3 API is **s3gw** (Ceph RGW), not emulated by this process |
@@ -276,6 +276,8 @@ curl -s http://localhost:4580/_contalocal/object-storage | jq
 
 This admin endpoint is unauthenticated, like the other `/_contalocal` routes; run the emulator on a trusted host or network.
 
+The console browses the gateway through the same admin surface, so no extra credentials are needed: `GET /_contalocal/s3/buckets`, `GET /_contalocal/s3/buckets/<bucket>/objects?prefix=<prefix>` and `GET /_contalocal/s3/buckets/<bucket>/object?key=<key>`. They list buckets and objects (with folder prefixes and continuation tokens) and download one object; they are read-only.
+
 The documented user credential endpoints are served too:
 
 ```bash
@@ -351,7 +353,7 @@ Emulator behaviour that differs from the real API:
 - Actions return `409` while an instance is busy or in the wrong state (e.g. `start` on a running instance).
 - Custom images are accepted without a product or add-on. The real API returns `402` until the account has a product that supports custom images; the emulator keeps the local create flow working and never fetches the URL. Real images report `downloading` → `downloaded` and get their size from the source; the emulator reports `downloaded` immediately with size 0. The quota defaults to 25 GB (`CONTA_LOCAL_IMAGE_QUOTA_MB`). The real image PATCH response duplicates the id in `_links.self`; the emulator returns the correct single-id URL.
 - List pagination follows the real API: `size` is capped at 100, `size=0` is accepted (with `totalPages: null`), empty results have `totalPages: 0`, and `_links` always contains `previous`/`next`/`last` (empty strings when unused). Error bodies are `{statusCode, message}` without an `error` field.
-- **Roles are stored and validated but never enforced**: any valid token can call any endpoint, including with `CONTA_LOCAL_STRICT_AUTH=true` (which only tightens the token endpoint).
+- **Role permissions are enforced only with `CONTA_LOCAL_STRICT_AUTH=true`**, which also restricts the token endpoint to the configured credentials. The checker maps each route to the permission catalogue's `apiName` and action (HTTP POST is `CREATE`, GET `READ`, PUT/PATCH `UPDATE`, DELETE `DELETE`, with single-action catalogue entries such as cancel-instance overriding the method) and requires a granting role; the account owner and `admin` roles bypass it. Tag-scoped `resources` are stored and validated but **not applied**, so a permission with tag restrictions grants its apiName/action for all resources.
 - **Domains and handles are metadata only.** Handles referenced by a domain must exist, and a handle in use cannot be deleted, but no registrar is contacted and no DNS zone is created. Uppercase domain names are normalised to lowercase.
 - **VIPs are metadata only**: the seeded documentation-range address is not added to the container's network namespace.
 - **Troubleshooting checks run synchronously** while the real agent queues them, so a `POST` already returns a terminal `status`. Checks inspect the emulated instance state (status, snapshots, firewall assignment) rather than pinging the guest, and remedies are recorded without restarting or detaching anything. Cancelling a finished check still returns `200` with `cancelled`.
@@ -420,7 +422,7 @@ curl -X DELETE http://localhost:4580/_contalocal/instances/<instanceId>
 | `CONTA_LOCAL_RESOURCE_LIMITS` | `true` | apply the product CPU/RAM as Docker limits; `false` uses the engine without reserving them |
 | `CONTA_LOCAL_MACVLAN_PARENT` | `eth0` | engine interface used as the macvlan parent for private networks |
 | `CONTA_LOCAL_TENANT_ID` / `_CUSTOMER_ID` | `DE` / `12345678` | identity in responses |
-| `CONTA_LOCAL_STRICT_AUTH` | `false` | require the configured `_CLIENT_ID/_CLIENT_SECRET/_API_USER/_API_PASSWORD` |
+| `CONTA_LOCAL_STRICT_AUTH` | `false` | require the configured `_CLIENT_ID/_CLIENT_SECRET/_API_USER/_API_PASSWORD`, and enforce role permissions on every API call |
 
 Admin endpoints: `GET /_contalocal/health`, `GET /_contalocal/coverage`, `POST /_contalocal/reset`.
 
@@ -438,8 +440,8 @@ configurations with no committed provider binaries, lock files or state, so
 
 Coverage is tracked live at `GET /_contalocal/coverage`. Planned, in rough order:
 
-- RBAC enforcement (roles are stored and validated, never checked)
-- S3 bucket/object browsing in the console (the data plane is s3gw)
+- tag-scoped role permissions (resources are stored but currently not applied)
+- S3 upload/delete in the console (browsing and download already work)
 - Windows images (no container mapping yet)
 - a pinned, dated OpenAPI snapshot with a parity test (the spec bundled with `cntb` 1.7 is stale in places)
 
