@@ -232,7 +232,8 @@ func (x *Snapshots) rollback(w http.ResponseWriter, r *http.Request) {
 		if err := allow(d, "running", "stopped", "rescue", "error"); err != nil {
 			return false, err
 		}
-		d["status"] = "installing"
+		// The live API keeps reporting "running" during a rollback; only the
+		// final step flips the status if it fails or finishes from another state.
 		delete(d, "errorMessage")
 		return true, nil
 	})
@@ -255,5 +256,5 @@ func (x *Snapshots) rollback(w http.ResponseWriter, r *http.Request) {
 		}
 		return x.inst.drv.Rollback(ctx, sp, sid)
 	}}})
-	httpx.JSON(w, 200, map[string]any{"_links": map[string]string{"self": link(id, sid)}})
+	httpx.JSON(w, 200, map[string]any{"_links": map[string]string{"self": link(id, sid) + "/rollback"}})
 }

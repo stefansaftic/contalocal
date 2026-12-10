@@ -206,6 +206,9 @@ func TestSnapshotsCRUDAndRollback(t *testing.T) {
 	if code != 200 || out["_links"] == nil {
 		t.Fatalf("rollback: %d %v", code, out)
 	}
+	if self := out["_links"].(map[string]any)["self"]; self != path+"/snapshots/"+ids[0]+"/rollback" {
+		t.Fatalf("rollback self link: %v", self)
+	}
 	_, out = c.do("GET", path+"/snapshots", "")
 	left := out["data"].([]any)
 	if len(left) != 1 || left[0].(map[string]any)["snapshotId"] != ids[0] {
@@ -247,6 +250,20 @@ func TestSnapshotSlotLimit(t *testing.T) {
 	_, path = c.newInstance(`{"productId":"V93","period":1}`)
 	if code, out := c.do("POST", path+"/snapshots", `{"name":"storage"}`); code != 402 {
 		t.Fatalf("storage snapshot: %d %v", code, out)
+	}
+}
+
+func TestRollbackKeepsRunningStatus(t *testing.T) {
+	c, _ := newP4(t, 100*time.Millisecond)
+	id, path := c.newInstance(`{"period":1}`)
+	c.waitStatus(id, "running")
+	_, out := c.do("POST", path+"/snapshots", `{"name":"s"}`)
+	sid := first(out)["snapshotId"].(string)
+	if code, _ := c.do("POST", path+"/snapshots/"+sid+"/rollback", ""); code != 200 {
+		t.Fatalf("rollback: %d", code)
+	}
+	if st := c.status(id); st != "running" {
+		t.Fatalf("status during rollback = %q, want running", st)
 	}
 }
 
