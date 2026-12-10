@@ -12,7 +12,11 @@ the real provider:
   the private address in the `postgres_private_ip` output.
 - **Firewall** - one enforced firewall on both guests: SSH, HTTP/HTTPS,
   Coolify's ports (8000, 6001, 6002) and PostgreSQL (5432) from
-  `198.19.0.0/16` only. Everything else is dropped, including on IPv6.
+  `198.19.0.0/16` only. The default `host` firewall mode enforces this at the
+  public edge and, like Contabo's cloud firewall, does not filter
+  private-network traffic; PostgreSQL is protected by the private network and
+  `pg_hba.conf`. With `CONTA_LOCAL_FIREWALL_MODE=guest` the 5432 rule is also
+  enforced inside the guests.
 
 Instance ids depend on creation order, so the Terraform outputs (not the
 `vmd<id>` names) are the source of truth for which guest is which.
@@ -117,9 +121,18 @@ Docker-in-Docker engine inside `vmd1`.
   plus either one digit with two special characters or three digits with one
   special character. The defaults satisfy it; keep that in mind when changing
   them.
+- **Firewall mode.** The default `CONTA_LOCAL_FIREWALL_MODE=host` puts the
+  Contabo-compatible firewall at the network edge, so it filters public
+  traffic (SSH, HTTP/HTTPS, Coolify ports) but not the private network, just
+  like the real cloud firewall. Start the emulator with
+  `CONTA_LOCAL_FIREWALL_MODE=guest` if you want the emulator's OS-level
+  iptables chain to also filter the private network.
 - **Coolify's own database** is the one you pick in the wizard. If you want
   Coolify to use `vmd2` for its internal database as well, set the same values
-  in the wizard; the private network and the 5432 rule already allow it.
+  in the wizard; the private network and PostgreSQL's `pg_hba.conf` already
+  allow it. In `host` firewall mode the 5432 rule applies only to public
+  traffic, matching Contabo; use `CONTA_LOCAL_FIREWALL_MODE=guest` if you want
+  the firewall to filter the private network too.
 - **Port 80/443 on the guests** are allowed by the firewall. Coolify's Traefik
   handles the deployed apps; the dashboard itself is reached through the
   emulator's edge proxy (Host routing). The edge listens on

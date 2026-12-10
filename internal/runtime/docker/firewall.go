@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/stefansaftic/contalocal/internal/runtime"
@@ -17,7 +18,27 @@ const firewallBin = "/usr/local/bin/cl-firewall-apply"
 // applier into the guest (so the rules survive stop/start, when the network
 // namespace and its iptables state are recreated) and runs it immediately if
 // the instance is running.
+// ApplyFirewall selects the configured data plane. Host mode enforces rules at
+// the network edge (a privileged nftables helper), matching Contabo's cloud
+// firewall. Guest mode keeps the rules inside the instance for OS hardening.
+// Auto prefers host and falls back to guest with a warning.
 func (d *Driver) ApplyFirewall(ctx context.Context, id int64, rules []runtime.FirewallRule) error {
+	if d.firewallMode == "host" || d.firewallMode == "auto" {
+		if err := d.applyHostFirewall(ctx, id, rules); err == nil {
+			d.removeGuestFirewall(ctx, id)
+			return nil
+		} else if d.firewallMode == "host" {
+			return err
+		} else {
+			log.Printf("docker runtime: host firewall unavailable for instance %d, using guest: %v", id, err)
+		}
+	}
+	return d.applyGuestFirewall(ctx, id, rules)
+}
+
+// applyGuestFirewall replaces the instance's inbound firewall with the
+// in-guest iptables script.
+func (d *Driver) applyGuestFirewall(ctx context.Context, id int64, rules []runtime.FirewallRule) error {
 	name := cname(id)
 	ci, err := d.c.Inspect(ctx, name)
 	if IsNotFound(err) {
@@ -44,6 +65,28 @@ func (d *Driver) ApplyFirewall(ctx context.Context, id int64, rules []runtime.Fi
 		return fmt.Errorf("firewall apply exited %d: %s", code, out)
 	}
 	return nil
+}
+
+// removeGuestFirewall clears any in-guest rules left by guest mode or an auto
+// fallback, so host mode is the only active data plane.
+func (d *Driver) removeGuestFirewall(ctx context.Context, id int64) {
+	name := cname(id)
+	ci, err := d.c.Inspect(ctx, name)
+	if err != nil || !ci.State.Running {
+		return
+	}
+	script := `rm -f /usr/local/bin/cl-firewall-apply
+for bin in iptables ip6tables; do
+  command -v "$bin" >/dev/null 2>&1 || continue
+  "$bin" -D INPUT -j CONTA_LOCAL_FW 2>/dev/null || true
+  "$bin" -F CONTA_LOCAL_FW 2>/dev/null || true
+  "$bin" -X CONTA_LOCAL_FW 2>/dev/null || true
+done
+exit 0
+`
+	if _, _, err := d.c.Exec(ctx, name, nil, []string{"sh", "-c", script}); err != nil {
+		log.Printf("docker runtime: clearing guest firewall on instance %d: %v", id, err)
+	}
 }
 
 // fileTar packs one file (and its parent directories) for CopyToContainer.
@@ -132,6 +175,9 @@ func ruleLines(family int, r runtime.FirewallRule) []string {
 		srcs = []string{any}
 	}
 	proto := r.Protocol
+	if proto == "any" {
+		proto = ""
+	}
 	if family == 6 && proto == "icmp" {
 		proto = "ipv6-icmp"
 	}

@@ -31,6 +31,11 @@ type Config struct {
 	// default) or "systemd" (privileged systemd cloud guest, like Floci's
 	// systemd AMIs). Systemd guests need an apt-based image.
 	GuestRuntime string
+	// FirewallMode selects where Contabo-compatible firewalls are enforced:
+	// "host" (default, network-level nftables helper outside the guest),
+	// "guest" (OS-level iptables inside the guest), or "auto" (host when the
+	// helper is available, guest fallback).
+	FirewallMode string
 	BindAddr     string // host interface for instance SSH port mappings
 	// MacvlanParent is the engine interface used as the parent of private
 	// networks. macvlan keeps them isolated from every other bridge; when the
@@ -89,6 +94,7 @@ func Load() Config {
 		StrictAuth:     envBool("CONTA_LOCAL_STRICT_AUTH", false),
 		Runtime:        env("CONTA_LOCAL_RUNTIME", "auto"),
 		GuestRuntime:   env("CONTA_LOCAL_GUEST_RUNTIME", "container"),
+		FirewallMode:   env("CONTA_LOCAL_FIREWALL_MODE", "host"),
 		BindAddr:       env("CONTA_LOCAL_BIND_ADDR", "127.0.0.1"),
 		MacvlanParent:  env("CONTA_LOCAL_MACVLAN_PARENT", "eth0"),
 		ImageQuotaMb:   envInt("CONTA_LOCAL_IMAGE_QUOTA_MB", 25600),

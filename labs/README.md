@@ -7,7 +7,7 @@ assumptions about the host OS or CPU architecture.
 
 | Lab | What it shows |
 |---|---|
-| [`single-vps/`](single-vps/) | One lightweight container guest: nginx from cloud-init and an enforced firewall, on the default runtime with no extra flags |
+| [`single-vps/`](single-vps/) | One lightweight container guest: hardened nginx (P-384 TLS, key-only P-384 SSH with hybrid PQ key exchange), automatic updates and an enforced firewall |
 | [`coolify/`](coolify/) | Two systemd guests: Coolify + Traefik on one, PostgreSQL on the other, joined by an emulated private network and protected by an enforced firewall |
 
 Each lab has its own README with prerequisites, the exact commands and the
@@ -25,7 +25,10 @@ installers offered by Contabo target (cPanel, Plesk) and that Coolify's
 installer supports, and it has standard support until 2029. **Ubuntu 26.04
 LTS** is also in the live catalog and is supported longer (2031), but as of
 December 2026 Contabo publishes only the bare image for it, not the cPanel or
-Plesk variants. Set `image_id` to exercise either one.
+Plesk variants. Set `image_id` to exercise either one. Ubuntu 24.04 ships
+OpenSSL 3.0, which does not implement ML-KEM; the hybrid TLS group
+`X25519MLKEM768` needs OpenSSL 3.5 (Ubuntu 26.04), while the SSH layer can use
+a hybrid post-quantum key exchange on both.
 
 The emulator mirrors the live catalog exactly, including images that are past
 their upstream end of life. As of December 2026 those are `fedora-42` (EOL
@@ -61,3 +64,9 @@ image for a long-lived lab.
   A per-instance override (`guestRuntime` in the create body) is an emulator
   extension and is not part of the Terraform provider schema, so the labs use
   the server default.
+
+- The default `CONTA_LOCAL_FIREWALL_MODE=host` enforces the Contabo firewall
+  at the network edge, outside the guest. Like the real cloud firewall it does
+  not filter private-network traffic. Use
+  `CONTA_LOCAL_FIREWALL_MODE=guest` if a lab wants the emulator's OS-level
+  iptables chain instead (for private-network isolation or hardening tests).

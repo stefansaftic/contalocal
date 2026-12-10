@@ -127,6 +127,12 @@ jobs:
           CONTA_LOCAL_INTEGRATION: "1"
         run: go test ./internal/runtime/docker -run Integration -v
 
+      - name: Run the host firewall integration test
+        env:
+          CONTA_LOCAL_INTEGRATION: "1"
+          CONTA_LOCAL_INTEGRATION_HOST_FW: "1"
+        run: go test ./internal/runtime/docker -run TestIntegrationHostFirewall -v
+
       - name: Container logs
         if: failure()
         run: |

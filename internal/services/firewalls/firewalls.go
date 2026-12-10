@@ -128,7 +128,7 @@ func convert(rs []rule) ([]any, string) {
 			return nil, at + "protocol, destPorts, srcCidr, action and status are required"
 		}
 		switch *r.Protocol {
-		case "tcp", "udp", "icmp", "":
+		case "tcp", "udp", "icmp", "any", "":
 		default:
 			return nil, at + "protocol must be one of: tcp, udp, icmp or empty"
 		}
@@ -287,6 +287,32 @@ func (s *Service) apply(ctx context.Context, ids ...int64) {
 			log.Printf("firewalls: applying rules to instance %d: %v", id, err)
 		}
 	}
+}
+
+// Start reapplies every active firewall once the services are registered. In
+// host mode this restores nftables tables after an emulator/engine restart;
+// in guest mode it keeps the in-guest script current. It is a no-op when no
+// firewall is assigned.
+func (s *Service) Start(ctx context.Context) error {
+	docs, err := s.d.Store.List(coll)
+	if err != nil {
+		return err
+	}
+	seen := map[int64]bool{}
+	var ids []int64
+	for _, d := range docs {
+		if str(d["status"]) != "active" {
+			continue
+		}
+		for _, id := range members(d) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	s.apply(ctx, ids...)
+	return nil
 }
 
 func key(id int64) string { return strconv.FormatInt(id, 10) }

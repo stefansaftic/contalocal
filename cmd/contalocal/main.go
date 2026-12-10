@@ -121,7 +121,10 @@ func chooseRuntime(cfg config.Config) (runtime.Driver, error) {
 			return runtime.Noop{}, nil
 		}
 		log.Printf("container engine: %s", c.Host)
-		return docker.New(c, cfg.BindAddr, cfg.MacvlanParent), nil
+		d := docker.New(c, cfg.BindAddr, cfg.MacvlanParent)
+		d.SetFirewallMode(cfg.FirewallMode)
+		log.Printf("firewall mode: %s (host uses a privileged nftables helper; set CONTA_LOCAL_FIREWALL_MODE=guest if host networking is unavailable)", cfg.FirewallMode)
+		return d, nil
 	}
 	return nil, errors.New("CONTA_LOCAL_RUNTIME must be auto, docker or noop")
 }

@@ -18,7 +18,7 @@ An **unofficial, Apache-2.0** local emulator of the [Contabo API](https://api.co
 
 - **Real workloads, not mocks.** Instances are Docker containers running sshd, cloud-init and your `userData`; optionally a full privileged systemd guest. Snapshots commit a real filesystem.
 - **Real networking.** Every instance gets its public `198.18.x.y` and `2001:db8::...` addresses, joins a dual-stack shared network, and can join isolated private networks with per-member `privateIpConfig`.
-- **Real security.** Assigned firewall rules are enforced inside the guest with stateful `iptables`/`ip6tables`, re-applied on every change and at boot.
+- **Real security.** Assigned firewall rules default to a network-level nftables helper outside the guest, matching Contabo's cloud firewall, with optional in-guest iptables for OS hardening.
 - **Clients stay unchanged.** `cntb`, the Terraform provider, `aws`/`rclone`, and plain HTTP all work; compatibility is verified, not assumed.
 - **One binary.** API, web console, edge proxy and authoritative DNS server; the S3 data plane is the optional s3gw profile.
 - **Reproducible labs.** [`labs/`](labs/) contains complete OpenTofu environments (a single VPS, and Coolify + PostgreSQL) that run here unchanged.
@@ -35,7 +35,7 @@ A built-in console is served at **<http://contalocal.localhost:4580/>** (the roo
 
 - **Instances**: overview, details, public IPv4/IPv6, SSH connection, start/stop/shutdown/restart/rescue, reset password, reinstall (image, user data, runtime override), snapshots (create, rollback, delete), tags, cancel.
 - **Private networks**: create, inspect members and their `privateIpConfig`, attach/detach instances.
-- **Firewalls**: create, edit inbound rules in a table, add presets, save (applied to guests), attach/detach instances.
+- **Firewalls**: create, edit inbound rules in a table, add presets, save (applied at the host edge by default), attach/detach instances.
 - **DNS**: zones and record CRUD for every supported type.
 - **Object storage**: order, rename, cancel, see the S3 endpoint and usage, and manage the gateway's buckets and objects (browse with prefix navigation, upload, download, delete; 64 MB per console upload).
 - **Users & roles**: create/edit users and assign roles, create/edit/delete custom roles with a permission picker (API, actions, tags), audit log, API coverage.
@@ -53,6 +53,8 @@ make run
 ```
 
 Then open the console at <http://contalocal.localhost:4580/> and create an instance, or use the API directly below.
+
+Firewall rules are enforced by a privileged host-networking helper by default, matching Contabo's network-level firewall. If the engine does not support host networking (rootless Docker, some Docker Desktop setups), start it with `CONTA_LOCAL_FIREWALL_MODE=guest` or `auto` — see [Firewall enforcement modes](#firewall-enforcement-modes).
 
 ### Point your clients here
 
@@ -102,7 +104,7 @@ Live list: `GET /_contalocal/coverage` (156 operations), also shown in the conso
 | `private-networks` | CRUD, assign/unassign instances |
 | `users` | CRUD, e-mail flows (reset-password, resend-email-verification, mail-change, recovery-codes: accepted, no mail sent), sso-token, client, client-secret rotation (`PUT /v1/users/client/secret`; persisted, and used by strict auth), is-password-set. Seeds an owner user (`CONTA_LOCAL_API_USER`). S3 credentials are served by `object-storages` (fixed local key pair) |
 | `roles` | CRUD, real api-permissions list. Seeds the seven real default roles (Full Access, S3 Read, S3 Read and Write, Billing, Technician, Abuse & Fraud, Invoice; 403 on change). Permissions are enforced when `CONTA_LOCAL_STRICT_AUTH=true`: each operation is checked against the caller's roles by `apiName` and action (CREATE/READ/UPDATE/DELETE), with `admin` roles and the account owner bypassing the check. Tag-scoped permissions are applied to operations on a concrete resource (instance, image, object storage, private network, VIP, firewall, DNS zone), which must carry one of the permission's tags; list and create routes are not filtered |
-| `firewalls` | CRUD, PUT rules, assign/unassign instances, the 34 real preset rules. Rules are validated (protocol, ports/ranges, CIDRs) and the real default "Block all traffic" rule is appended. Assigned rules are **enforced inside the guest** with stateful `iptables`/`ip6tables` chains hooked into INPUT, re-applied on every change and at boot, and removed when the firewall is deactivated, unassigned or deleted. An instance belongs to one firewall at a time |
+| `firewalls` | CRUD, PUT rules, assign/unassign instances, the 34 real preset rules. Rules are validated (protocol, ports/ranges, CIDRs) and the real default "Block all traffic" rule is appended. By default rules are **enforced at the network edge** in a privileged host-nftables helper, outside the guest; `CONTA_LOCAL_FIREWALL_MODE=guest` enforces them inside the guest with stateful `iptables`/`ip6tables`. Changes are applied immediately and at startup, and removed when the firewall is deactivated, unassigned or deleted. An instance belongs to one firewall at a time |
 | `data-centers` | `GET /v1/data-centers` with the 15 real data centers, their capabilities and `s3Url` values (used by `cntb get datacenters`) |
 | `object-storages` | The object-storage ordering/metadata API (`/v1/object-storages`): list/create/get, rename, resize/autoscaling, usage stats and cancel. Usage statistics are read live from the gateway (SigV4 listing of buckets and objects). One storage per region (`EU`, `US-central`, `SIN`). Also serves `GET /v1/users/{userId}/object-storages/credentials` with the local gateway's key pair (rotation returns 501). The returned `s3Url` points at the local S3 gateway (`CONTA_LOCAL_S3_URL`). The actual S3 API is **s3gw** (Ceph RGW), not emulated by this process |
 | `audits` | Audit trail for tags, tag assignments, secrets, private networks, VIPs, users, roles, firewalls, instances, instance actions, images, snapshots, DNS zones, DNS records, object storages, domains and handles (the matching `/audits` endpoints). Recorded by a middleware from successful POST/PUT/PATCH/DELETE calls, so it is stateful and survives restarts with the SQLite store. `changes.new` holds the request body (secret values redacted); `changes.prev` holds the stored resource as it was before the change; `changedBy` resolves the caller's token to a user when possible (the seeded owner otherwise). DNS bulk-delete is not audited. Enable it together with the services you want audited |
@@ -143,6 +145,14 @@ The setting is only the default: pass `guestRuntime` (`container` or `systemd`) 
 - `/etc/docker/daemon.json` is preconfigured with the `vfs` storage driver, so Docker-in-Docker works on OrbStack/Colima (overlay-on-overlay fails there). Docker itself is not preinstalled; install it in the guest as you would on a VPS.
 - This is still a container sharing the host kernel. Privileged systemd guests are not a security boundary; run only trusted workloads.
 - The lightweight default remains `container`, so existing tests and fast API-only workflows do not pay the systemd cost.
+
+### Firewall enforcement modes
+
+`CONTA_LOCAL_FIREWALL_MODE=host` (the default) runs a small privileged helper container named `contalocal-fw-helper` with host networking and `NET_ADMIN`. The helper installs per-instance nftables tables in the host's `output` and `forward` paths, so rules are enforced before traffic reaches the guest, like Contabo's cloud firewall. Published ports, the edge proxy and SSH port mappings are covered; private-network (macvlan) traffic is not, matching Contabo. The helper image is built from Alpine + nftables on first use and therefore needs network once.
+
+`guest` keeps the previous behaviour: stateful `iptables`/`ip6tables` inside the guest, re-applied at boot. It also filters private-network traffic and is useful as an OS-hardening layer, but it is not where a Contabo cloud firewall lives. `auto` prefers host and falls back to guest with a warning.
+
+Host mode needs an engine that supports host networking and `NET_ADMIN`; rootless Docker and some Docker Desktop configurations cannot use it. Use `CONTA_LOCAL_FIREWALL_MODE=guest` as the portable fallback. Source-CIDR rules are evaluated against the emulator host's address for local edge/SSH connections, not the original external client address, because those connections are proxied locally.
 
 ### Shared edge network and endpoint injection
 
@@ -341,7 +351,7 @@ Limitations: usage statistics are read from the gateway with SigV4, so they need
 Limits of the approximation:
 - Containers share the host kernel; there is no real VM, disk image or boot process. Even the systemd guest shares the Docker host kernel and is privileged. `userData` is delivered through a NoCloud seed and executed once by cloud-init (shell scripts and cloud-config); there is no `169.254.169.254` metadata service, matching real VPS deployments, which also uses a NoCloud/ConfigDrive seed.
 - `rescue` is simulated (status changes, container keeps running).
-- The firewall is enforced in the guest's own network namespace, so it filters direct instance traffic (sshd, services, private networks) but not forwarded traffic of a nested Docker engine inside the guest. Private networks carry IPv4 only; the public network is dual-stack.
+- By default the firewall is a host-side nftables table, so it filters public-edge traffic (edge proxy, published ports and SSH mappings) but not private-network (macvlan) traffic, matching Contabo. `CONTA_LOCAL_FIREWALL_MODE=guest` moves it into the guest's network namespace, where it also filters private networks but not forwarded traffic of a nested Docker engine inside the guest. Private networks carry IPv4 only; the public network is dual-stack.
 - Private networking is emulated in the data plane (isolated network, per-member `privateIpConfig`), and the private-networking add-on is not required to join a network.
 - CPU and RAM limits come from the emulated plan but are clamped to what the engine has (a small Colima VM will not give you 8 GB). Set `CONTA_LOCAL_RESOURCE_LIMITS=false` to omit Docker limits entirely, so several large guests can share the engine.
 - Only standard Linux images map to a container image; custom images fail with a clear error on this runtime.
@@ -405,6 +415,7 @@ curl -X DELETE http://localhost:4580/_contalocal/instances/<instanceId>
 | `CONTA_LOCAL_SERVICES` | all | comma list, e.g. `tags,secrets,images,instances,dns` |
 | `CONTA_LOCAL_RUNTIME` | `auto` | `auto`, `docker` (fail if no engine) or `noop` |
 | `CONTA_LOCAL_GUEST_RUNTIME` | `container` | default guest runtime: `container` (lightweight) or `systemd` (privileged cloud guest); per-instance override with the `guestRuntime` create/reinstall field |
+| `CONTA_LOCAL_FIREWALL_MODE` | `host` | firewall data plane: `host` (network-level nftables helper outside the guest), `guest` (in-guest iptables/ip6tables) or `auto` (host with guest fallback) |
 | `CONTA_LOCAL_DOCKER_HOST` | discovered | engine endpoint, `unix://...` or `tcp://...` |
 | `CONTA_LOCAL_BIND_ADDR` | `127.0.0.1` | host interface for instance SSH and published ports |
 | `CONTA_LOCAL_PUBLISH_PORTS` | empty | TCP ports to publish: `80,443` (random host ports) or `80:8080,443:8443` (fixed) |

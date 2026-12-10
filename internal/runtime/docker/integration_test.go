@@ -487,3 +487,49 @@ func TestIntegrationSnapshotAndNetwork(t *testing.T) {
 		t.Fatalf("still on network after detach: %q", ips)
 	}
 }
+
+// Host mode installs the firewall in the host network namespace, not in the
+// guest. It needs host networking and NET_ADMIN, so it is gated separately from
+// the normal integration run.
+func TestIntegrationHostFirewall(t *testing.T) {
+	if os.Getenv("CONTA_LOCAL_INTEGRATION") == "" {
+		t.Skip("set CONTA_LOCAL_INTEGRATION=1 to run against a real container engine")
+	}
+	if os.Getenv("CONTA_LOCAL_INTEGRATION_HOST_FW") == "" {
+		t.Skip("set CONTA_LOCAL_INTEGRATION_HOST_FW=1 to test the host nftables helper")
+	}
+	ctx := context.Background()
+	c, err := Discover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := New(c, "127.0.0.1", "eth0")
+	d.SetFirewallMode("host")
+	if err := d.ensureFirewallHelper(ctx); err != nil {
+		t.Skipf("host firewall helper unavailable on this engine: %v", err)
+	}
+	const id = 909090931
+	t.Cleanup(func() { _ = d.Destroy(ctx, id) })
+
+	s := runtime.Spec{InstanceID: id, Name: "it-hostfw", ImageName: "debian-12", DockerImage: "debian:12",
+		PublicIP: "198.18.9.31",
+		Firewall: []runtime.FirewallRule{{
+			Protocol: "tcp", DestPorts: []string{"2222"},
+			SrcIPv4: []string{"AnyIPv4"}, SrcIPv6: []string{"AnyIPv6"}, Action: "accept",
+		}}}
+	if err := d.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, err := c.Exec(ctx, fwHelperName, nil, []string{"nft", "list", "table", "inet", fwTable(id)}); err != nil || code != 0 {
+		t.Fatalf("host table missing: code=%d out=%q err=%v", code, out, err)
+	}
+	if code, _, err := c.Exec(ctx, cname(id), nil, []string{"iptables", "-S", "CONTA_LOCAL_FW"}); err == nil && code == 0 {
+		t.Fatal("guest firewall chain present in host mode")
+	}
+	if err := d.ApplyFirewall(ctx, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, err := c.Exec(ctx, fwHelperName, nil, []string{"nft", "list", "table", "inet", fwTable(id)}); err == nil && code == 0 {
+		t.Fatal("host table still present after removing the firewall")
+	}
+}

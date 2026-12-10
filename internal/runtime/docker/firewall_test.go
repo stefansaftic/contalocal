@@ -69,3 +69,21 @@ func TestFirewallScriptProtocols(t *testing.T) {
 		t.Fatalf("any-protocol ports:\n%s", any)
 	}
 }
+
+func TestFirewallScriptAnyProtocolWithPorts(t *testing.T) {
+	script := firewallScript([]runtime.FirewallRule{{
+		Protocol: "any", DestPorts: []string{"53"},
+		SrcIPv4: []string{"AnyIPv4"}, Action: "accept",
+	}})
+	for _, want := range []string{
+		"iptables -A CONTA_LOCAL_FW -p tcp -m multiport --dports 53 -j ACCEPT",
+		"iptables -A CONTA_LOCAL_FW -p udp -m multiport --dports 53 -j ACCEPT",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "-p any") {
+		t.Errorf("literal any leaked into iptables:\n%s", script)
+	}
+}

@@ -2,6 +2,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -40,6 +41,12 @@ type Op struct {
 // Resetter is optionally implemented by services that hold state outside the
 // store (e.g. containers) and must clean it up on POST /_contalocal/reset.
 type Resetter interface{ Reset() error }
+
+// Starter is optionally implemented by services that need to reconcile
+// external state once all services are registered (e.g. reapply firewalls).
+type Starter interface {
+	Start(ctx context.Context) error
+}
 
 // Middleware is optionally implemented by services that observe every request
 // (e.g. audit logging). It wraps the whole mux, outside authentication.
@@ -121,6 +128,7 @@ func New(cfg config.Config, st store.Store, all []Service) (http.Handler, error)
 	var ops []Op
 	var enabled []string
 	var resetters []Resetter
+	var starters []Starter
 	var wrappers []Middleware
 	for _, s := range all {
 		if len(cfg.Services) > 0 && !slices.Contains(cfg.Services, s.Name()) {
@@ -131,8 +139,16 @@ func New(cfg config.Config, st store.Store, all []Service) (http.Handler, error)
 		if rs, ok := s.(Resetter); ok {
 			resetters = append(resetters, rs)
 		}
+		if st, ok := s.(Starter); ok {
+			starters = append(starters, st)
+		}
 		if mw, ok := s.(Middleware); ok {
 			wrappers = append(wrappers, mw)
+		}
+	}
+	for _, st := range starters {
+		if err := st.Start(context.Background()); err != nil {
+			log.Printf("server: starting service: %v", err)
 		}
 	}
 
