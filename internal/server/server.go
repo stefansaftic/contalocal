@@ -12,6 +12,7 @@ import (
 	"github.com/stefansaftic/contalocal/internal/auth"
 	"github.com/stefansaftic/contalocal/internal/config"
 	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/rbac"
 	"github.com/stefansaftic/contalocal/internal/store"
 )
 
@@ -50,20 +51,46 @@ type Middleware interface {
 type Router struct {
 	mux     *http.ServeMux
 	auth    *auth.Auth
+	authz   Authorizer
 	service string
 	ops     *[]Op
+}
+
+// Authorizer decides whether a token subject may call an operation. It is nil
+// unless role enforcement is enabled (CONTA_LOCAL_STRICT_AUTH=true).
+type Authorizer interface {
+	Allow(subject, method, pattern string) bool
 }
 
 // Handle registers an authenticated route, e.g. Handle("GET", "/v1/tags/{tagId}", h).
 func (r *Router) Handle(method, pattern string, h http.HandlerFunc) {
 	*r.ops = append(*r.ops, Op{Service: r.service, Method: method, Pattern: pattern})
-	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(h))
+	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(r.authorize(method, pattern, h)))
+}
+
+func (r *Router) authorize(method, pattern string, h http.HandlerFunc) http.HandlerFunc {
+	return r.authorizeFunc(method, func(*http.Request) string { return pattern }, h)
+}
+
+func (r *Router) authorizeFunc(method string, pattern func(*http.Request) string, h http.HandlerFunc) http.HandlerFunc {
+	if r.authz == nil {
+		return h
+	}
+	return func(w http.ResponseWriter, req *http.Request) {
+		subject, _ := r.auth.Subject(req)
+		if !r.authz.Allow(subject, method, pattern(req)) {
+			httpx.Error(w, http.StatusForbidden, "Forbidden resource")
+			return
+		}
+		h(w, req)
+	}
 }
 
 // HandleRaw registers an authenticated route without adding it to coverage.
-// It exists for dispatchers that serve more than one real operation.
-func (r *Router) HandleRaw(method, pattern string, h http.HandlerFunc) {
-	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(h))
+// It exists for dispatchers that serve more than one real operation;
+// authPattern maps a request to the permission of the operation it will run.
+func (r *Router) HandleRaw(method, pattern string, h http.HandlerFunc, authPattern func(*http.Request) string) {
+	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(r.authorizeFunc(method, authPattern, h)))
 }
 
 // Record adds a coverage entry without registering a mux pattern.
@@ -87,6 +114,10 @@ func New(cfg config.Config, st store.Store, all []Service) (http.Handler, error)
 	a := auth.New(cfg)
 	a.Restore(st)
 	d := Deps{Cfg: cfg, Store: st, Now: time.Now, Auth: a}
+	var authz Authorizer
+	if cfg.StrictAuth {
+		authz = rbac.New(st, cfg.APIUser)
+	}
 	var ops []Op
 	var enabled []string
 	var resetters []Resetter
@@ -95,7 +126,7 @@ func New(cfg config.Config, st store.Store, all []Service) (http.Handler, error)
 		if len(cfg.Services) > 0 && !slices.Contains(cfg.Services, s.Name()) {
 			continue
 		}
-		s.Register(&Router{mux: mux, auth: a, service: s.Name(), ops: &ops}, d)
+		s.Register(&Router{mux: mux, auth: a, authz: authz, service: s.Name(), ops: &ops}, d)
 		enabled = append(enabled, s.Name())
 		if rs, ok := s.(Resetter); ok {
 			resetters = append(resetters, rs)

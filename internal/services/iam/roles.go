@@ -1,22 +1,16 @@
 package iam
 
 import (
-	_ "embed"
-	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/rbac"
 	"github.com/stefansaftic/contalocal/internal/server"
 	"github.com/stefansaftic/contalocal/internal/store"
 )
-
-// apiPermissionsJSON is the real GET /v1/roles/api-permissions list.
-//
-//go:embed api_permissions.json
-var apiPermissionsJSON []byte
 
 var mu sync.Mutex // one lock for users and roles: they reference each other
 
@@ -285,16 +279,8 @@ func (s *Roles) delete(w http.ResponseWriter, r *http.Request) {
 
 func (s *Roles) apiPermissions(w http.ResponseWriter, r *http.Request) {
 	q := strings.ToLower(r.URL.Query().Get("apiName"))
-	var all []struct {
-		APIName string   `json:"apiName"`
-		Actions []string `json:"actions"`
-	}
-	if err := json.Unmarshal(apiPermissionsJSON, &all); err != nil {
-		httpx.Error(w, 500, err.Error())
-		return
-	}
 	out := []map[string]any{}
-	for _, p := range all {
+	for _, p := range rbac.Permissions() {
 		if q == "" || strings.Contains(strings.ToLower(p.APIName), q) {
 			out = append(out, map[string]any{"apiName": p.APIName, "actions": p.Actions})
 		}

@@ -58,7 +58,12 @@ func (s *Service) Register(r *server.Router, d server.Deps) {
 	r.Handle("POST", "/v1/domains/{domain}/transfer-out", s.confirmTransferOut)
 	// A DELETE for transfer-out and a DELETE for a handle collide in Go's mux,
 	// so one dispatcher serves both while coverage records the two real paths.
-	r.HandleRaw("DELETE", "/v1/domains/{domain}/{action}", s.deleteDispatcher)
+	r.HandleRaw("DELETE", "/v1/domains/{domain}/{action}", s.deleteDispatcher, func(req *http.Request) string {
+		if req.PathValue("domain") == "handles" {
+			return "/v1/domains/handles/{handleId}"
+		}
+		return "/v1/domains/{domain}/transfer-out"
+	})
 	r.Record("DELETE", "/v1/domains/{domain}/transfer-out")
 	r.Record("DELETE", "/v1/domains/handles/{handleId}")
 }
