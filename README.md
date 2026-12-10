@@ -10,7 +10,7 @@
 
 An **unofficial, Apache-2.0** local emulator of the [Contabo API](https://api.contabo.com), in the spirit of LocalStack and Floci. Develop and test Terraform, `cntb` and SDK integrations without touching real infrastructure - with **real Docker-backed VPS guests**, dual-stack addressing, enforced firewalls, private networks, DNS and an S3 gateway.
 
-> Status: early but usable. 121 operations across the services below; anything else under `/v1/` answers `501` and names the missing operation.
+> Status: early but usable. 142 operations across the services below; anything else under `/v1/` answers `501` and names the missing operation.
 
 [Overview](#overview) · [Quick start](#quick-start) · [Web console](#web-console) · [Point your clients here](#point-your-clients-here) · [Supported API areas](#supported-api-areas) · [Real workloads](#real-workloads-docker-runtime) · [Configuration](#configuration-environment) · [Labs](#labs) · [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
 
@@ -90,7 +90,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "x-request-id: $(uuidgen)" \
 
 ## Supported API areas
 
-Live list: `GET /_contalocal/coverage` (121 operations), also shown in the console's **API coverage** page.
+Live list: `GET /_contalocal/coverage` (142 operations), also shown in the console's **API coverage** page.
 
 | Service   | Operations                                         |
 |-----------|----------------------------------------------------|
@@ -100,13 +100,15 @@ Live list: `GET /_contalocal/coverage` (121 operations), also shown in the conso
 | `instances` | create/list/get/patch, reinstall (PUT), cancel, region change, actions: start, stop, shutdown, restart, rescue, resetPassword. Names follow the real scheme: instance `123456789` is `vmd456789` |
 | `snapshots` | create/list/get/patch/delete, rollback (shares the `instances` state machine; enable both) |
 | `private-networks` | CRUD, assign/unassign instances |
-| `users` | CRUD, e-mail flows (reset-password, resend-email-verification, mail-change, recovery-codes: accepted, no mail sent), sso-token, client, is-password-set. Seeds an owner user (`CONTA_LOCAL_API_USER`); `PUT /v1/users/client/secret` returns 501. S3 credentials are served by `object-storages` (fixed local key pair) |
+| `users` | CRUD, e-mail flows (reset-password, resend-email-verification, mail-change, recovery-codes: accepted, no mail sent), sso-token, client, client-secret rotation (`PUT /v1/users/client/secret`; persisted, and used by strict auth), is-password-set. Seeds an owner user (`CONTA_LOCAL_API_USER`). S3 credentials are served by `object-storages` (fixed local key pair) |
 | `roles` | CRUD, real api-permissions list. Seeds the seven real default roles (Full Access, S3 Read, S3 Read and Write, Billing, Technician, Abuse & Fraud, Invoice; 403 on change). Tag-scoped permissions are validated. **Roles are stored but never enforced**: any valid token can call any endpoint |
 | `firewalls` | CRUD, PUT rules, assign/unassign instances, the 34 real preset rules. Rules are validated (protocol, ports/ranges, CIDRs) and the real default "Block all traffic" rule is appended. Assigned rules are **enforced inside the guest** with stateful `iptables`/`ip6tables` chains hooked into INPUT, re-applied on every change and at boot, and removed when the firewall is deactivated, unassigned or deleted. An instance belongs to one firewall at a time |
 | `data-centers` | `GET /v1/data-centers` with the 15 real data centers, their capabilities and `s3Url` values (used by `cntb get datacenters`) |
 | `object-storages` | The object-storage ordering/metadata API (`/v1/object-storages`): list/create/get, rename, resize/autoscaling, usage stats and cancel. One storage per region (`EU`, `US-central`, `SIN`). Also serves `GET /v1/users/{userId}/object-storages/credentials` with the local gateway's key pair (rotation returns 501). The returned `s3Url` points at the local S3 gateway (`CONTA_LOCAL_S3_URL`). The actual S3 API is **s3gw** (Ceph RGW), not emulated by this process |
-| `audits` | Audit trail for tags, tag assignments, secrets, private networks, VIPs, users, roles, firewalls, instances, instance actions, images, snapshots, DNS zones, DNS records and object storages (the matching `/audits` endpoints). Recorded by a middleware from successful POST/PUT/PATCH/DELETE calls, so it is stateful and survives restarts with the SQLite store. `changes.new` holds the request body (secret values redacted); `changes.prev` is not recorded; `changedBy` is always the seeded owner. Domain audits and DNS bulk-delete are not audited. Enable it together with the services you want audited |
+| `audits` | Audit trail for tags, tag assignments, secrets, private networks, VIPs, users, roles, firewalls, instances, instance actions, images, snapshots, DNS zones, DNS records, object storages, domains and handles (the matching `/audits` endpoints). Recorded by a middleware from successful POST/PUT/PATCH/DELETE calls, so it is stateful and survives restarts with the SQLite store. `changes.new` holds the request body (secret values redacted); `changes.prev` holds the stored resource as it was before the change; `changedBy` resolves the caller's token to a user when possible (the seeded owner otherwise). DNS bulk-delete is not audited. Enable it together with the services you want audited |
 | `vips` | list/get, assign/unassign to instances. A pool of 5 documentation-range IPs (203.0.113.11-15) is seeded on first use, since the real API cannot create VIPs. Metadata only: the address is not added to the container. Instance removal releases the VIP. |
+| `me` | `/v1/me/accounts`, make-default and switch-account. One tenant/customer; switch-account mints a working token for an existing user |
+| `domains` | Domains and handles: list/create/get/update, cancel/revoke, auth code, transfer-out confirm/revoke, handle CRUD + default, and the domain availability check. Metadata only: no registrar is contacted and no DNS zone is created automatically |
 | `dns` | PTR records (list/get/create/update/delete) and DNS zones with their records. Every instance automatically gets PTRs for its primary IPv4 and IPv6 pointing at `<name>.<instance domain>` (default `contalocal.internal`) with TTL 86400; they are removed when the instance is cancelled. As in the real API, PTR create/delete accept IPv6 only. Zones support list/create/get/delete and are seeded with the three ContaLocal NS records (`ns1`/`ns2`/`ns3.contalocal.internal`). Records support list/create/update/delete/bulk delete for `A`, `AAAA`, `CAA`, `CNAME`, `MX`, `SRV` and `TXT`; `NS`/`SOA` are emulator-managed. A small authoritative DNS server on UDP/TCP `127.0.0.1:15353` answers instance `A`/`AAAA`, `PTR`, and the records, `SOA` and `NS` of every zone |
 
 Instances move through `provisioning -> installing -> running` with a configurable delay. With a container engine reachable they are **real workloads** (see below); otherwise they are metadata-only. `GET .../products/available` returns an empty list (matching the real V153 instance). `GET .../regionChange/check` returns `204`, and `POST .../regionChange` accepts `{region, method}` and applies the new region/data center immediately while returning a ticket number. The `upgrade` endpoint accepts the `privateNetworking` and `backup` add-ons; an `offerId` field returns `501` because the real API has no product-upgrade endpoint.
@@ -431,9 +433,7 @@ configurations with no committed provider binaries, lock files or state, so
 Coverage is tracked live at `GET /_contalocal/coverage`. Planned, in rough order:
 
 - RBAC enforcement (roles are stored and validated, never checked)
-- client-secret rotation (`PUT /v1/users/client/secret` currently returns `501`)
-- `changes.prev` in the audit log
-- domain management endpoints
+- troubleshooting endpoints (checks, collections, remedies)
 - S3 bucket/object browsing in the console (the data plane is s3gw)
 - Windows images (no container mapping yet)
 

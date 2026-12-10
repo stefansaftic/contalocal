@@ -23,6 +23,7 @@ import (
 	"github.com/stefansaftic/contalocal/internal/server"
 	"github.com/stefansaftic/contalocal/internal/services/datacenters"
 	"github.com/stefansaftic/contalocal/internal/services/dns"
+	"github.com/stefansaftic/contalocal/internal/services/domains"
 	"github.com/stefansaftic/contalocal/internal/services/firewalls"
 	"github.com/stefansaftic/contalocal/internal/services/iam"
 	"github.com/stefansaftic/contalocal/internal/services/images"
@@ -64,8 +65,8 @@ func main() {
 	h, err := server.New(cfg, st, []server.Service{
 		tags.New(), secrets.New(), images.New(), inst,
 		instances.NewSnapshots(inst), networks.New(drv), vips.New(), firewalls.New(drv), admin.New(),
-		iam.NewUsers(), iam.NewRoles(), audit.New(), datacenters.New(), dns.New(),
-		objectstorage.New(),
+		iam.NewUsers(), iam.NewRoles(), iam.NewAccounts(), audit.New(), datacenters.New(), dns.New(),
+		objectstorage.New(), domains.New(),
 	})
 	if err != nil {
 		log.Fatal(err)
