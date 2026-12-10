@@ -503,10 +503,17 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("patch: %d", code)
 	}
 
-	// deleting a network detaches its members
+	// deleting a network that still has members is rejected
 	_, _ = c.do("POST", pa+in, "")
+	if code, out := c.do("DELETE", pa, ""); code != 409 {
+		t.Fatalf("delete assigned network: %d %v", code, out)
+	}
+	// after the reinstall the member is attached, so unassigning detaches it
 	if code, _ := c.do("PUT", ipath, `{"imageId":"d64d5c6c-9dda-4e38-8174-0ee282474d8a"}`); code != 200 {
 		t.Fatalf("reinstall before delete: %d", code)
+	}
+	if code, _ := c.do("DELETE", pa+in, ""); code != 201 {
+		t.Fatalf("unassign before delete: %d", code)
 	}
 	if code, _ := c.do("DELETE", pa, ""); code != 204 {
 		t.Fatalf("delete network: %d", code)
@@ -995,17 +1002,34 @@ func TestPrivateNetworkLifecycle(t *testing.T) {
 	if st := statusOf(p1); st != "ok" {
 		t.Fatalf("first membership after reinstall = %q", st)
 	}
-	// A second network needs only a restart.
+	// A second network reports ok immediately, but its NIC only appears after
+	// the next restart (the live API hides this pending state).
 	if code, _ := c.do("POST", p2+in, ""); code != 201 {
 		t.Fatalf("assign second: %d", code)
 	}
-	if st := statusOf(p2); st != "restart" {
-		t.Fatalf("second membership = %q, want restart", st)
+	if st := statusOf(p2); st != "ok" {
+		t.Fatalf("second membership = %q, want ok", st)
+	}
+	if drv.has(fmt.Sprintf("attach:%.0f:10002", iid)) {
+		t.Fatalf("second network attached before restart: %v", drv.calls)
 	}
 	if code, _ := c.do("POST", ipath+"/actions/restart", ""); code != 201 {
 		t.Fatalf("restart second: %d", code)
 	}
+	if !drv.has(fmt.Sprintf("attach:%.0f:10002", iid)) {
+		t.Fatalf("second network not attached after restart: %v", drv.calls)
+	}
 	if st := statusOf(p2); st != "ok" {
 		t.Fatalf("second membership after restart = %q", st)
+	}
+	// The member exposes every private IP the instance owns, like the live API.
+	_, o := c.do("GET", p2, "")
+	v4 := first(o)["instances"].([]any)[0].(map[string]any)["privateIpConfig"].(map[string]any)["v4"].([]any)
+	if len(v4) != 2 || v4[0].(map[string]any)["ip"] != "10.0.0.1" || v4[1].(map[string]any)["ip"] != "10.0.4.1" {
+		t.Fatalf("multi-network private ips: %v", v4)
+	}
+	_, o = c.do("GET", p1, "")
+	if n := len(first(o)["instances"].([]any)[0].(map[string]any)["privateIpConfig"].(map[string]any)["v4"].([]any)); n != 2 {
+		t.Fatalf("first network should list both IPs, got %d", n)
 	}
 }

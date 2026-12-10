@@ -60,7 +60,8 @@ lab works unchanged on macOS (Intel or Apple Silicon), Linux and Windows.
    The last two settings keep this lab one-shot. The emulator's default is
    `contabo`: joining the first private network requires the `privateNetworking`
    add-on and reports `reinstall` until the instance is reinstalled (additional
-   networks report `restart`). Remove those two settings to exercise that path.
+   networks report `ok` immediately but their NIC appears after a restart).
+   Remove those two settings to exercise that path.
 
    The runtime is a server-wide default here: `guestRuntime` is an emulator
    extension on the create body and is not part of the provider schema.
@@ -136,8 +137,8 @@ Docker-in-Docker engine inside `vmd1`.
   iptables chain to also filter the private network.
 - **Private networking lifecycle.** With the emulator defaults, the
   `privateNetworking` add-on is required, the first network reports
-  `reinstall`, and additional networks report `restart` until the instance is
-  reinstalled/restarted. This lab starts with
+  `reinstall`, and additional networks report `ok` immediately but their NIC
+  appears only after a restart. This lab starts with
   `CONTA_LOCAL_PRIVATE_LIFECYCLE=live` and `CONTA_LOCAL_STRICT_ADDONS=false`
   so `tofu apply` is one-shot. Remove those settings to exercise the real
   add-on and reinstall/restart path.

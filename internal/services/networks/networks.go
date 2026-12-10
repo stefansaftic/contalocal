@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -269,7 +270,6 @@ func setMembers(d store.Doc, ids []int64) {
 func (s *Service) view(d store.Doc) map[string]any {
 	out := httpx.Public(d)
 	inst := []any{}
-	ips := memberIPs(d)
 	for _, id := range members(d) {
 		in, ok, _ := s.d.Store.Get(catalog.CollInstances, key(id))
 		if !ok {
@@ -277,20 +277,63 @@ func (s *Service) view(d store.Doc) map[string]any {
 		}
 		entry := map[string]any{
 			"instanceId": in["instanceId"], "displayName": in["displayName"], "name": in["name"],
-			"status": memberStatus(d, id), "productId": in["productId"],
+			"status": publicMemberStatus(memberStatus(d, id)), "productId": in["productId"],
 			"ipConfig": memberIPConfig(in),
 		}
-		if ip := ips[id]; ip != "" {
-			// The real API models private IPs as a list, even with one address
-			// (the generated clients decode it into []IpV4).
-			entry["privateIpConfig"] = map[string]any{"v4": []any{map[string]any{
-				"ip": ip, "netmaskCidr": prefix(str(d["cidr"])), "gateway": gateway(str(d["cidr"])),
-			}}}
+		if ips := s.allMemberIPs(id); len(ips) > 0 {
+			// The live API returns every private IP the instance owns, across
+			// all its networks, not just the address in this network.
+			entry["privateIpConfig"] = map[string]any{"v4": ips}
 		}
 		inst = append(inst, entry)
 	}
 	out["instances"] = inst
 	out["availableIps"] = hostsPer - len(inst)
+	return out
+}
+
+// publicMemberStatus hides the internal "restart" state: the live API reports
+// ok as soon as a membership is created, even though the guest NIC only
+// appears after the next restart.
+func publicMemberStatus(s string) string {
+	if s == "restart" {
+		return "ok"
+	}
+	return s
+}
+
+// allMemberIPs returns every private address the instance owns, ordered by
+// network so the list follows the NIC order (eth1, eth2, ...).
+func (s *Service) allMemberIPs(instanceID int64) []any {
+	docs, err := s.d.Store.List(catalog.CollNetworks)
+	if err != nil {
+		return nil
+	}
+	sort.SliceStable(docs, func(i, j int) bool {
+		a, _ := docs[i]["privateNetworkId"].(float64)
+		b, _ := docs[j]["privateNetworkId"].(float64)
+		return a < b
+	})
+	var out []any
+	for _, nd := range docs {
+		found := false
+		for _, m := range members(nd) {
+			if m == instanceID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		ip := memberIPs(nd)[instanceID]
+		if ip == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"ip": ip, "netmaskCidr": prefix(str(nd["cidr"])), "gateway": gateway(str(nd["cidr"])),
+		})
+	}
 	return out
 }
 
@@ -467,15 +510,9 @@ func (s *Service) delete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ref := s.ref(d)
-	for _, m := range members(d) {
-		if memberStatus(d, m) != "ok" {
-			continue // never attached yet
-		}
-		if err := s.drv.DetachNetwork(r.Context(), m, ref); err != nil {
-			httpx.Error(w, 500, "runtime detach failed: "+err.Error())
-			return
-		}
+	if len(members(d)) > 0 {
+		httpx.Error(w, 409, "Private Network has already assigned instances and can not be deleted, please unassign them first")
+		return
 	}
 	if err := s.drv.DeleteNetwork(r.Context(), id); err != nil {
 		httpx.Error(w, 500, "runtime network removal failed: "+err.Error())
