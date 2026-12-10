@@ -124,7 +124,10 @@ func newP4(t *testing.T, latency time.Duration) (*client, *recDriver) {
 	t.Helper()
 	drv := &recDriver{}
 	inst := instances.New(drv)
-	h, err := server.New(config.Config{TenantID: "DE", CustomerID: "1", Latency: latency}, store.NewMemory(), []server.Service{
+	h, err := server.New(config.Config{
+		TenantID: "DE", CustomerID: "1", Latency: latency,
+		PrivateLifecycle: "contabo", StrictAddOns: true,
+	}, store.NewMemory(), []server.Service{
 		tags.New(), secrets.New(), images.New(), inst, instances.NewSnapshots(inst), networks.New(drv), firewalls.New(drv),
 	})
 	if err != nil {
@@ -341,15 +344,15 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("create: %d %v", code, out)
 	}
 	a := first(out)
-	if a["cidr"] != "198.19.0.0/22" || a["availableIps"] != float64(1022) || a["region"] != "EU" {
+	if a["cidr"] != "10.0.0.0/22" || a["availableIps"] != float64(1022) || a["region"] != "EU" {
 		t.Fatalf("network a: %v", a)
 	}
-	if !drv.has("mknet:10001:198.19.0.0/22") {
+	if !drv.has("mknet:10001:10.0.0.0/22") {
 		t.Fatalf("driver not asked to create network: %v", drv.calls)
 	}
 	_, out = c.do("POST", "/v1/private-networks", `{"name":"net-b","region":"US-east"}`)
 	b := first(out)
-	if b["cidr"] != "198.19.4.0/22" || b["regionName"] != "United States (East)" {
+	if b["cidr"] != "10.0.4.0/22" || b["regionName"] != "United States (East)" {
 		t.Fatalf("network b: %v", b)
 	}
 	pa := fmt.Sprintf("/v1/private-networks/%.0f", a["privateNetworkId"])
@@ -357,6 +360,9 @@ func TestPrivateNetworks(t *testing.T) {
 
 	iid, ipath := c.newInstance(`{"period":1}`)
 	in := fmt.Sprintf("/instances/%.0f", iid)
+	if code, out := c.do("POST", fmt.Sprintf("/v1/compute/instances/%.0f/upgrade", iid), `{"privateNetworking":{}}`); code != 200 {
+		t.Fatalf("enable private networking add-on: %d %v", code, out)
+	}
 
 	if code, _ := c.do("POST", pb+in, ""); code != 400 {
 		t.Fatalf("region mismatch should be 400, got %d", code)
@@ -371,8 +377,8 @@ func TestPrivateNetworks(t *testing.T) {
 	if code, _ := c.do("POST", pa+in, ""); code != 409 {
 		t.Fatalf("duplicate assign: %d", code)
 	}
-	if !drv.has(fmt.Sprintf("attach:%.0f:%.0f", iid, a["privateNetworkId"])) {
-		t.Fatalf("driver attach missing: %v", drv.calls)
+	if drv.has(fmt.Sprintf("attach:%.0f:%.0f", iid, a["privateNetworkId"])) {
+		t.Fatalf("private NIC attached before reinstall: %v", drv.calls)
 	}
 
 	_, out = c.do("GET", pa, "")
@@ -381,9 +387,12 @@ func TestPrivateNetworks(t *testing.T) {
 	if len(insts) != 1 || insts[0].(map[string]any)["instanceId"] != iid || got["availableIps"] != float64(1021) {
 		t.Fatalf("network after assign: %v", got)
 	}
+	if insts[0].(map[string]any)["status"] != "reinstall" {
+		t.Fatalf("membership should require reinstall: %v", insts[0])
+	}
 	// Private IPs are a list, like the real API and the generated clients.
 	pic := insts[0].(map[string]any)["privateIpConfig"].(map[string]any)["v4"].([]any)[0].(map[string]any)
-	if pic["ip"] != "198.19.0.1" || pic["gateway"] != "198.19.0.0" || pic["netmaskCidr"] != float64(22) {
+	if pic["ip"] != "10.0.0.1" || pic["gateway"] != "10.0.0.0" || pic["netmaskCidr"] != float64(22) {
 		t.Fatalf("private ip config: %v", pic)
 	}
 	if _, leaked := got["_members"]; leaked {
@@ -403,8 +412,15 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("reinstall: %d", code)
 	}
 	sp := drv.specs["reinstall"]
-	if len(sp.PrivateNetworks) != 1 || sp.PrivateNetworks[0].CIDR != "198.19.0.0/22" || sp.PrivateNetworks[0].IP != "198.19.0.1" {
+	if len(sp.PrivateNetworks) != 1 || sp.PrivateNetworks[0].CIDR != "10.0.0.0/22" || sp.PrivateNetworks[0].IP != "10.0.0.1" {
 		t.Fatalf("reinstall spec networks: %+v", sp.PrivateNetworks)
+	}
+	if !drv.has(fmt.Sprintf("attach:%.0f:%.0f", iid, a["privateNetworkId"])) {
+		t.Fatalf("driver attach missing after reinstall: %v", drv.calls)
+	}
+	_, out = c.do("GET", pa, "")
+	if st := first(out)["instances"].([]any)[0].(map[string]any)["status"]; st != "ok" {
+		t.Fatalf("membership not ok after reinstall: %v", st)
 	}
 
 	// unassign answers 201 (spec) and a second time 404
@@ -421,6 +437,9 @@ func TestPrivateNetworks(t *testing.T) {
 
 	// deleting a network detaches its members
 	_, _ = c.do("POST", pa+in, "")
+	if code, _ := c.do("PUT", ipath, `{"imageId":"d64d5c6c-9dda-4e38-8174-0ee282474d8a"}`); code != 200 {
+		t.Fatalf("reinstall before delete: %d", code)
+	}
 	if code, _ := c.do("DELETE", pa, ""); code != 204 {
 		t.Fatalf("delete network: %d", code)
 	}
@@ -437,6 +456,7 @@ func TestPrivateNetworkMembershipDroppedOnInstanceCancel(t *testing.T) {
 	_, out := c.do("POST", "/v1/private-networks", `{"name":"n"}`)
 	p := fmt.Sprintf("/v1/private-networks/%.0f", first(out)["privateNetworkId"])
 	iid, ipath := c.newInstance(`{"period":1}`)
+	_, _ = c.do("POST", fmt.Sprintf("/v1/compute/instances/%.0f/upgrade", iid), `{"privateNetworking":{}}`)
 	_, _ = c.do("POST", p+fmt.Sprintf("/instances/%.0f", iid), "")
 	if code, _ := c.do("POST", ipath+"/cancel", ""); code != 201 {
 		t.Fatalf("cancel: %d", code)
@@ -456,6 +476,9 @@ func TestAssignRequiresSettledInstance(t *testing.T) {
 		t.Fatalf("assign while provisioning: %d", code)
 	}
 	c.waitStatus(iid, "running")
+	if code, _ := c.do("POST", fmt.Sprintf("/v1/compute/instances/%.0f/upgrade", iid), `{"privateNetworking":{}}`); code != 200 {
+		t.Fatalf("enable add-on: %d", code)
+	}
 	if code, _ := c.do("POST", p+fmt.Sprintf("/instances/%.0f", iid), ""); code != 201 {
 		t.Fatalf("assign after running: %d", code)
 	}
@@ -837,5 +860,70 @@ func TestDataCentersAndImageTags(t *testing.T) {
 	_, out = c.do("GET", "/v1/compute/images", "")
 	if tags, ok := first(out)["tags"].([]any); !ok || len(tags) != 0 {
 		t.Fatalf("image should carry an empty tags array: %v", first(out))
+	}
+}
+
+func TestPrivateNetworkLifecycle(t *testing.T) {
+	c, drv := newP4(t, 0)
+	_, out := c.do("POST", "/v1/private-networks", `{"name":"first"}`)
+	p1 := fmt.Sprintf("/v1/private-networks/%.0f", first(out)["privateNetworkId"])
+	_, out = c.do("POST", "/v1/private-networks", `{"name":"second"}`)
+	p2 := fmt.Sprintf("/v1/private-networks/%.0f", first(out)["privateNetworkId"])
+
+	iid, ipath := c.newInstance(`{"period":1}`)
+	in := fmt.Sprintf("/instances/%.0f", iid)
+
+	// The add-on is required before joining.
+	if code, _ := c.do("POST", p1+in, ""); code != 402 {
+		t.Fatalf("assign without add-on: %d", code)
+	}
+	if code, _ := c.do("POST", fmt.Sprintf("/v1/compute/instances/%.0f/upgrade", iid), `{"privateNetworking":{}}`); code != 200 {
+		t.Fatalf("enable add-on: %d", code)
+	}
+
+	// The first network requires a reinstall.
+	if code, _ := c.do("POST", p1+in, ""); code != 201 {
+		t.Fatalf("assign first: %d", code)
+	}
+	statusOf := func(path string) string {
+		_, o := c.do("GET", path, "")
+		insts := first(o)["instances"].([]any)
+		if len(insts) != 1 {
+			t.Fatalf("%s members: %v", path, insts)
+		}
+		return insts[0].(map[string]any)["status"].(string)
+	}
+	if st := statusOf(p1); st != "reinstall" {
+		t.Fatalf("first membership = %q, want reinstall", st)
+	}
+	if drv.has(fmt.Sprintf("attach:%.0f:10001", iid)) {
+		t.Fatalf("first network attached before reinstall: %v", drv.calls)
+	}
+	// A restart alone must not satisfy the reinstall requirement.
+	if code, _ := c.do("POST", ipath+"/actions/restart", ""); code != 201 {
+		t.Fatalf("restart: %d", code)
+	}
+	if st := statusOf(p1); st != "reinstall" {
+		t.Fatalf("restart changed first membership to %q", st)
+	}
+	// Reinstall activates it.
+	if code, _ := c.do("PUT", ipath, `{"imageId":"d64d5c6c-9dda-4e38-8174-0ee282474d8a"}`); code != 200 {
+		t.Fatalf("reinstall: %d", code)
+	}
+	if st := statusOf(p1); st != "ok" {
+		t.Fatalf("first membership after reinstall = %q", st)
+	}
+	// A second network needs only a restart.
+	if code, _ := c.do("POST", p2+in, ""); code != 201 {
+		t.Fatalf("assign second: %d", code)
+	}
+	if st := statusOf(p2); st != "restart" {
+		t.Fatalf("second membership = %q, want restart", st)
+	}
+	if code, _ := c.do("POST", ipath+"/actions/restart", ""); code != 201 {
+		t.Fatalf("restart second: %d", code)
+	}
+	if st := statusOf(p2); st != "ok" {
+		t.Fatalf("second membership after restart = %q", st)
 	}
 }

@@ -70,3 +70,7 @@ image for a long-lived lab.
   not filter private-network traffic. Use
   `CONTA_LOCAL_FIREWALL_MODE=guest` if a lab wants the emulator's OS-level
   iptables chain instead (for private-network isolation or hardening tests).
+- The emulator simulates Contabo's private-network lifecycle and paid add-on
+  by default. One-shot labs start it with
+  `CONTA_LOCAL_PRIVATE_LIFECYCLE=live CONTA_LOCAL_STRICT_ADDONS=false`; drop
+  those two settings to exercise the real add-on plus reinstall/restart path.

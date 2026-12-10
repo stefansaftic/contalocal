@@ -24,6 +24,7 @@ import (
 	"github.com/stefansaftic/contalocal/internal/services/dns"
 	"github.com/stefansaftic/contalocal/internal/services/firewalls"
 	"github.com/stefansaftic/contalocal/internal/services/images"
+	"github.com/stefansaftic/contalocal/internal/services/networks"
 	"github.com/stefansaftic/contalocal/internal/services/secrets"
 	"github.com/stefansaftic/contalocal/internal/store"
 )
@@ -483,13 +484,18 @@ func (s *Service) reinstall(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.m.run(id, g, []step{{"running", func(ctx context.Context) error {
-		sp, err := s.spec(id)
-		if err != nil {
-			return err
-		}
-		return s.drv.Reinstall(ctx, sp)
-	}}})
+	s.m.run(id, g, []step{
+		{"running", func(ctx context.Context) error {
+			sp, err := s.spec(id)
+			if err != nil {
+				return err
+			}
+			return s.drv.Reinstall(ctx, sp)
+		}},
+		{"running", func(ctx context.Context) error {
+			return networks.ApplyPending(ctx, s.d.Store, s.drv, id, "reinstall")
+		}},
+	})
 	httpx.Single(w, 200, s.idDate(d), "/v1/compute/instances/"+key(id))
 }
 
@@ -529,7 +535,12 @@ func (s *Service) action(name string) http.HandlerFunc {
 			steps = []step{{"stopped", func(c context.Context) error { return s.drv.Stop(c, id) }}}
 		case "restart":
 			from = []string{"running"}
-			steps = []step{{"running", func(c context.Context) error { return s.drv.Restart(c, id) }}}
+			steps = []step{
+				{"running", func(c context.Context) error { return s.drv.Restart(c, id) }},
+				{"running", func(c context.Context) error {
+					return networks.ApplyPending(c, s.d.Store, s.drv, id, "restart")
+				}},
+			}
 		case "rescue":
 			from = []string{"running", "stopped"}
 			steps = []step{{"rescue", func(c context.Context) error {

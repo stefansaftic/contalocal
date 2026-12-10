@@ -2,6 +2,7 @@
 package networks
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -49,15 +50,13 @@ func (s *Service) Register(r *server.Router, d server.Deps) {
 func key(id int64) string { return strconv.FormatInt(id, 10) }
 func str(v any) string    { s, _ := v.(string); return s }
 
-// defaultPrivatePool is the address space handed to private networks. It is
-// the RFC 2544 benchmarking range (the public plane uses 198.18.0.0/16,
-// private networks 198.19.0.0/16): Docker, Tailscale and normal VPNs never
-// allocate from it. CONTA_LOCAL_PRIVATE_POOL can override it, for example
-// with 10.0.0.0/8 to mirror Contabo's typical private range.
-const defaultPrivatePool = "198.19.0.0/16"
+// defaultPrivatePool mirrors Contabo's private range. Set
+// CONTA_LOCAL_PRIVATE_POOL=198.19.0.0/16 (the RFC 2544 range) when the local
+// Docker, Tailscale or VPN networks already use 10.x.
+const defaultPrivatePool = "10.0.0.0/8"
 
-// cidr gives each network its own /22 inside pool, e.g. 198.19.0.0/22,
-// 198.19.4.0/22. 64 networks fit in the default pool.
+// cidr gives each network its own /22 inside pool, e.g. 10.0.0.0/22,
+// 10.0.4.0/22. 16384 networks fit in the default pool.
 func cidr(n int64, poolCIDR string) string {
 	if poolCIDR == "" {
 		poolCIDR = defaultPrivatePool
@@ -125,6 +124,70 @@ func setMemberIPs(d store.Doc, ips map[int64]string) {
 	d["_memberIps"] = m
 }
 
+// memberStatuses stores each member's private-network lifecycle state:
+// reinstall, restart or ok. Older documents without the map are treated as ok.
+func memberStatuses(d store.Doc) map[int64]string {
+	out := map[int64]string{}
+	m, _ := d["_memberStatus"].(map[string]any)
+	for k, v := range m {
+		id, err := strconv.ParseInt(k, 10, 64)
+		if s, ok := v.(string); ok && err == nil && s != "" {
+			out[id] = s
+		}
+	}
+	return out
+}
+
+func setMemberStatuses(d store.Doc, statuses map[int64]string) {
+	m := map[string]any{}
+	for id, status := range statuses {
+		m[strconv.FormatInt(id, 10)] = status
+	}
+	d["_memberStatus"] = m
+}
+
+func memberStatus(d store.Doc, instanceID int64) string {
+	if s := memberStatuses(d)[instanceID]; s != "" {
+		return s
+	}
+	return "ok"
+}
+
+// hasAddOn reports whether the instance owns the numeric add-on id.
+func hasAddOn(in store.Doc, addOnID int64) bool {
+	arr, _ := in["addOns"].([]any)
+	for _, v := range arr {
+		m, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch n := m["id"].(type) {
+		case float64:
+			if int64(n) == addOnID {
+				return true
+			}
+		case int64:
+			if n == addOnID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func networkRef(d store.Doc) runtime.NetworkRef {
+	var id int64
+	switch n := d["privateNetworkId"].(type) {
+	case float64:
+		id = int64(n)
+	case int64:
+		id = n
+	case string:
+		id, _ = strconv.ParseInt(n, 10, 64)
+	}
+	return runtime.NetworkRef{ID: id, CIDR: str(d["cidr"])}
+}
+
 // nextIP returns the lowest free address in cidr. The live private network is
 // a pure L2 link, so the first instance gets the first usable address (.1),
 // not a reserved gateway.
@@ -182,7 +245,7 @@ func (s *Service) view(d store.Doc) map[string]any {
 		region := str(in["region"])
 		entry := map[string]any{
 			"instanceId": in["instanceId"], "displayName": in["displayName"], "name": in["name"],
-			"status": "ok", "errorMessage": str(in["errorMessage"]),
+			"status": memberStatus(d, id), "errorMessage": str(in["errorMessage"]),
 			"productId": in["productId"], "ipConfig": in["ipConfig"],
 			"regionSlug": region, "regionName": in["regionName"],
 			"dataCenterSlug": region + "1", "dataCenterName": in["dataCenter"],
@@ -376,6 +439,9 @@ func (s *Service) delete(w http.ResponseWriter, r *http.Request) {
 	}
 	ref := s.ref(d)
 	for _, m := range members(d) {
+		if memberStatus(d, m) != "ok" {
+			continue // never attached yet
+		}
 		if err := s.drv.DetachNetwork(r.Context(), m, ref); err != nil {
 			httpx.Error(w, 500, "runtime detach failed: "+err.Error())
 			return
@@ -435,6 +501,10 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, fmt.Sprintf("instance is %q; it must be running or stopped to join a private network", str(in["status"])))
 		return
 	}
+	if s.d.Cfg.StrictAddOns && !hasAddOn(in, catalog.AddOnIDs["privateNetworking"]) {
+		httpx.Error(w, 402, "Private Networking add-on is required for this instance")
+		return
+	}
 	ms := members(n)
 	for _, m := range ms {
 		if m == iid {
@@ -448,13 +518,38 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, "no free IP address in the private network")
 		return
 	}
-	if err := s.drv.AttachNetwork(r.Context(), iid, runtime.NetworkRef{ID: pid, CIDR: str(n["cidr"]), IP: ip}); err != nil {
-		httpx.Error(w, 500, "runtime attach failed: "+err.Error())
-		return
+	// In contabo mode the first private network requires a reinstall; additional
+	// networks require a restart. The address is reserved now, but the interface
+	// is only attached when the instance is reinstalled/restarted. In live mode
+	// the interface is attached immediately (used by one-shot labs).
+	status := "ok"
+	if s.d.Cfg.PrivateLifecycle != "live" {
+		status = "reinstall"
+		all, _ := s.d.Store.List(catalog.CollNetworks)
+		for _, other := range all {
+			if networkRef(other).ID == pid {
+				continue
+			}
+			for _, m := range members(other) {
+				if m == iid {
+					status = "restart"
+					break
+				}
+			}
+		}
+	}
+	if status == "ok" {
+		if err := s.drv.AttachNetwork(r.Context(), iid, runtime.NetworkRef{ID: pid, CIDR: str(n["cidr"]), IP: ip}); err != nil {
+			httpx.Error(w, 500, "runtime attach failed: "+err.Error())
+			return
+		}
 	}
 	setMembers(n, append(ms, iid))
 	ips[iid] = ip
 	setMemberIPs(n, ips)
+	statuses := memberStatuses(n)
+	statuses[iid] = status
+	setMemberStatuses(n, statuses)
 	if err := s.d.Store.Put(catalog.CollNetworks, key(pid), n); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
@@ -487,17 +582,64 @@ func (s *Service) unassign(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "instance is not assigned to this private network")
 		return
 	}
-	if err := s.drv.DetachNetwork(r.Context(), iid, s.ref(n)); err != nil {
-		httpx.Error(w, 500, "runtime detach failed: "+err.Error())
-		return
+	if memberStatus(n, iid) == "ok" {
+		if err := s.drv.DetachNetwork(r.Context(), iid, s.ref(n)); err != nil {
+			httpx.Error(w, 500, "runtime detach failed: "+err.Error())
+			return
+		}
 	}
 	setMembers(n, kept)
 	ips := memberIPs(n)
 	delete(ips, iid)
 	setMemberIPs(n, ips)
+	statuses := memberStatuses(n)
+	delete(statuses, iid)
+	setMemberStatuses(n, statuses)
 	if err := s.d.Store.Put(catalog.CollNetworks, key(pid), n); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
 	httpx.JSON(w, 201, map[string]any{"_links": assignLinks(pid, iid)})
+}
+
+// ApplyPending activates private-network memberships that were waiting for a
+// restart or reinstall. action is "restart" or "reinstall": a restart activates
+// memberships added after the first network, while a reinstall also activates
+// the first-network membership (which Contabo requires a reinstall for).
+func ApplyPending(ctx context.Context, st store.Store, drv runtime.Driver, instanceID int64, action string) error {
+	docs, err := st.List(catalog.CollNetworks)
+	if err != nil {
+		return err
+	}
+	for _, d := range docs {
+		member := false
+		for _, id := range members(d) {
+			if id == instanceID {
+				member = true
+				break
+			}
+		}
+		if !member {
+			continue
+		}
+		status := memberStatus(d, instanceID)
+		if status == "ok" {
+			continue
+		}
+		if action == "restart" && status == "reinstall" {
+			continue
+		}
+		ref := networkRef(d)
+		ref.IP = memberIPs(d)[instanceID]
+		if err := drv.AttachNetwork(ctx, instanceID, ref); err != nil {
+			return err
+		}
+		statuses := memberStatuses(d)
+		statuses[instanceID] = "ok"
+		setMemberStatuses(d, statuses)
+		if err := st.Put(catalog.CollNetworks, key(ref.ID), d); err != nil {
+			return err
+		}
+	}
+	return nil
 }

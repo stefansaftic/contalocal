@@ -36,12 +36,18 @@ type Config struct {
 	// "guest" (OS-level iptables inside the guest), or "auto" (host when the
 	// helper is available, guest fallback).
 	FirewallMode string
-	// PrivatePool is the address space handed to private networks. The
-	// default is the RFC 2544 range so it never collides with local Docker,
-	// Tailscale or VPN networks. Set it to 10.0.0.0/8 to mirror Contabo's
-	// typical private-network range.
+	// PrivatePool is the address space handed to private networks. The default
+	// mirrors Contabo's 10.0.0.0/8 range; set it to 198.19.0.0/16 (the RFC 2544
+	// range) to avoid collisions with local Docker, Tailscale or VPN networks.
 	PrivatePool string
-	BindAddr    string // host interface for instance SSH port mappings
+	// PrivateLifecycle selects whether joining a network simulates Contabo's
+	// reinstall/restart requirement ("contabo", default) or attaches the NIC
+	// immediately ("live", convenient for one-shot labs).
+	PrivateLifecycle string
+	// StrictAddOns requires the privateNetworking add-on before an instance can
+	// join a private network, like the live API (default true).
+	StrictAddOns bool
+	BindAddr     string // host interface for instance SSH port mappings
 	// MacvlanParent is the engine interface used as the parent of private
 	// networks. macvlan keeps them isolated from every other bridge; when the
 	// engine does not support it the driver falls back to an internal bridge.
@@ -87,36 +93,38 @@ type Config struct {
 // Load reads configuration from CONTA_LOCAL_* environment variables.
 func Load() Config {
 	c := Config{
-		Addr:           env("CONTA_LOCAL_ADDR", ":4580"),
-		Store:          env("CONTA_LOCAL_STORE", "memory"),
-		DataDir:        env("CONTA_LOCAL_DATA_DIR", "./data"),
-		TenantID:       env("CONTA_LOCAL_TENANT_ID", "DE"),
-		CustomerID:     env("CONTA_LOCAL_CUSTOMER_ID", "12345678"),
-		ClientID:       env("CONTA_LOCAL_CLIENT_ID", "INT-12345678"),
-		ClientSecret:   env("CONTA_LOCAL_CLIENT_SECRET", "local-client-secret"),
-		APIUser:        env("CONTA_LOCAL_API_USER", "local@example.com"),
-		APIPassword:    env("CONTA_LOCAL_API_PASSWORD", "local-api-password"),
-		StrictAuth:     envBool("CONTA_LOCAL_STRICT_AUTH", false),
-		Runtime:        env("CONTA_LOCAL_RUNTIME", "auto"),
-		GuestRuntime:   env("CONTA_LOCAL_GUEST_RUNTIME", "container"),
-		FirewallMode:   env("CONTA_LOCAL_FIREWALL_MODE", "host"),
-		PrivatePool:    env("CONTA_LOCAL_PRIVATE_POOL", "198.19.0.0/16"),
-		BindAddr:       env("CONTA_LOCAL_BIND_ADDR", "127.0.0.1"),
-		MacvlanParent:  env("CONTA_LOCAL_MACVLAN_PARENT", "eth0"),
-		ImageQuotaMb:   envInt("CONTA_LOCAL_IMAGE_QUOTA_MB", 25600),
-		PublishPorts:   envPortMappings("CONTA_LOCAL_PUBLISH_PORTS"),
-		InstanceDomain: env("CONTA_LOCAL_INSTANCE_DOMAIN", "contalocal.internal"),
-		DNSAddr:        envRaw("CONTA_LOCAL_DNS_ADDR", "127.0.0.1:15353"),
-		EdgeAddr:       envRaw("CONTA_LOCAL_EDGE_ADDR", "127.0.0.1:8080"),
-		EdgeHost:       env("CONTA_LOCAL_EDGE_HOST", "server.localhost"),
-		EdgePort:       envInt("CONTA_LOCAL_EDGE_PORT", 80),
-		S3URL:          envRaw("CONTA_LOCAL_S3_URL", "https://127.0.0.1:7481"),
-		S3InternalURL:  envRaw("CONTA_LOCAL_S3_INTERNAL_URL", "https://host.docker.internal:7481"),
-		S3AccessKey:    env("CONTA_LOCAL_S3_ACCESS_KEY", "test"),
-		S3SecretKey:    env("CONTA_LOCAL_S3_SECRET_KEY", "test"),
-		S3TenantID:     env("CONTA_LOCAL_S3_TENANT_ID", ""),
-		S3CACert:       envRaw("CONTA_LOCAL_S3_CA", "certs/ca.crt"),
-		ResourceLimits: envBool("CONTA_LOCAL_RESOURCE_LIMITS", true),
+		Addr:             env("CONTA_LOCAL_ADDR", ":4580"),
+		Store:            env("CONTA_LOCAL_STORE", "memory"),
+		DataDir:          env("CONTA_LOCAL_DATA_DIR", "./data"),
+		TenantID:         env("CONTA_LOCAL_TENANT_ID", "DE"),
+		CustomerID:       env("CONTA_LOCAL_CUSTOMER_ID", "12345678"),
+		ClientID:         env("CONTA_LOCAL_CLIENT_ID", "INT-12345678"),
+		ClientSecret:     env("CONTA_LOCAL_CLIENT_SECRET", "local-client-secret"),
+		APIUser:          env("CONTA_LOCAL_API_USER", "local@example.com"),
+		APIPassword:      env("CONTA_LOCAL_API_PASSWORD", "local-api-password"),
+		StrictAuth:       envBool("CONTA_LOCAL_STRICT_AUTH", false),
+		Runtime:          env("CONTA_LOCAL_RUNTIME", "auto"),
+		GuestRuntime:     env("CONTA_LOCAL_GUEST_RUNTIME", "container"),
+		FirewallMode:     env("CONTA_LOCAL_FIREWALL_MODE", "host"),
+		PrivatePool:      env("CONTA_LOCAL_PRIVATE_POOL", "10.0.0.0/8"),
+		PrivateLifecycle: env("CONTA_LOCAL_PRIVATE_LIFECYCLE", "contabo"),
+		StrictAddOns:     envBool("CONTA_LOCAL_STRICT_ADDONS", true),
+		BindAddr:         env("CONTA_LOCAL_BIND_ADDR", "127.0.0.1"),
+		MacvlanParent:    env("CONTA_LOCAL_MACVLAN_PARENT", "eth0"),
+		ImageQuotaMb:     envInt("CONTA_LOCAL_IMAGE_QUOTA_MB", 25600),
+		PublishPorts:     envPortMappings("CONTA_LOCAL_PUBLISH_PORTS"),
+		InstanceDomain:   env("CONTA_LOCAL_INSTANCE_DOMAIN", "contalocal.internal"),
+		DNSAddr:          envRaw("CONTA_LOCAL_DNS_ADDR", "127.0.0.1:15353"),
+		EdgeAddr:         envRaw("CONTA_LOCAL_EDGE_ADDR", "127.0.0.1:8080"),
+		EdgeHost:         env("CONTA_LOCAL_EDGE_HOST", "server.localhost"),
+		EdgePort:         envInt("CONTA_LOCAL_EDGE_PORT", 80),
+		S3URL:            envRaw("CONTA_LOCAL_S3_URL", "https://127.0.0.1:7481"),
+		S3InternalURL:    envRaw("CONTA_LOCAL_S3_INTERNAL_URL", "https://host.docker.internal:7481"),
+		S3AccessKey:      env("CONTA_LOCAL_S3_ACCESS_KEY", "test"),
+		S3SecretKey:      env("CONTA_LOCAL_S3_SECRET_KEY", "test"),
+		S3TenantID:       env("CONTA_LOCAL_S3_TENANT_ID", ""),
+		S3CACert:         envRaw("CONTA_LOCAL_S3_CA", "certs/ca.crt"),
+		ResourceLimits:   envBool("CONTA_LOCAL_RESOURCE_LIMITS", true),
 	}
 	c.Latency = time.Second
 	if v := os.Getenv("CONTA_LOCAL_LATENCY"); v != "" {

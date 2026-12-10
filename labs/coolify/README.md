@@ -52,8 +52,15 @@ lab works unchanged on macOS (Intel or Apple Silicon), Linux and Windows.
    # in the repository root
    CONTA_LOCAL_GUEST_RUNTIME=systemd \
    CONTA_LOCAL_EDGE_PORT=8000 \
+   CONTA_LOCAL_PRIVATE_LIFECYCLE=live \
+   CONTA_LOCAL_STRICT_ADDONS=false \
    make run
    ```
+
+   The last two settings keep this lab one-shot. The emulator's default is
+   `contabo`: joining the first private network requires the `privateNetworking`
+   add-on and reports `reinstall` until the instance is reinstalled (additional
+   networks report `restart`). Remove those two settings to exercise that path.
 
    The runtime is a server-wide default here: `guestRuntime` is an emulator
    extension on the create body and is not part of the provider schema.
@@ -127,6 +134,13 @@ Docker-in-Docker engine inside `vmd1`.
   like the real cloud firewall. Start the emulator with
   `CONTA_LOCAL_FIREWALL_MODE=guest` if you want the emulator's OS-level
   iptables chain to also filter the private network.
+- **Private networking lifecycle.** With the emulator defaults, the
+  `privateNetworking` add-on is required, the first network reports
+  `reinstall`, and additional networks report `restart` until the instance is
+  reinstalled/restarted. This lab starts with
+  `CONTA_LOCAL_PRIVATE_LIFECYCLE=live` and `CONTA_LOCAL_STRICT_ADDONS=false`
+  so `tofu apply` is one-shot. Remove those settings to exercise the real
+  add-on and reinstall/restart path.
 - **Coolify's own database** is the one you pick in the wizard. If you want
   Coolify to use `vmd2` for its internal database as well, set the same values
   in the wizard; the private network and PostgreSQL's `pg_hba.conf` already
