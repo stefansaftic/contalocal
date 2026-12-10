@@ -92,6 +92,9 @@ func TestTagsLifecycle(t *testing.T) {
 	if id := out["data"].([]any)[0].(map[string]any)["tagId"]; id != float64(1) {
 		t.Fatalf("tagId = %v", id)
 	}
+	if d := out["data"].([]any)[0].(map[string]any)["description"]; d != nil {
+		t.Fatalf("omitted description should be null: %v", d)
+	}
 	if code, _ = c.do("POST", "/v1/tags", `{"color":"#fff"}`); code != 400 {
 		t.Fatalf("missing name: %d", code)
 	}

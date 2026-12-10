@@ -128,7 +128,7 @@ func newP4(t *testing.T, latency time.Duration) (*client, *recDriver) {
 		TenantID: "DE", CustomerID: "1", Latency: latency,
 		PrivateLifecycle: "contabo", StrictAddOns: true,
 	}, store.NewMemory(), []server.Service{
-		tags.New(), secrets.New(), images.New(), inst, instances.NewSnapshots(inst), networks.New(drv), firewalls.New(drv),
+		tags.New(), secrets.New(), images.New(), inst, instances.NewSnapshots(inst), networks.New(drv), firewalls.New(drv), audit.New(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,11 +155,20 @@ func TestSnapshotsCRUDAndRollback(t *testing.T) {
 	// V159 (Cloud VPS Plus 4) has five snapshot slots, enough for this test.
 	instID, path := c.newInstance(`{"productId":"V159","period":1}`)
 
-	if code, _ := c.do("POST", path+"/snapshots", `{}`); code != 400 {
+	if code, out := c.do("POST", path+"/snapshots", `{}`); code != 400 {
 		t.Fatalf("missing name: %d", code)
+	} else if msgs := out["message"].([]any); len(msgs) != 4 || msgs[0] != "Snapshot name must contain only letters, numbers, spaces, dashes." {
+		t.Fatalf("missing-name messages: %v", msgs)
 	}
-	if code, _ := c.do("POST", path+"/snapshots", `{"name":"`+strings.Repeat("x", 31)+`"}`); code != 400 {
+	if code, out := c.do("POST", path+"/snapshots", `{"name":"`+strings.Repeat("x", 31)+`"}`); code != 400 {
 		t.Fatalf("long name: %d", code)
+	} else if msgs := out["message"].([]any); len(msgs) != 1 || msgs[0] != "name must be shorter than or equal to 30 characters" {
+		t.Fatalf("long-name messages: %v", msgs)
+	}
+	if code, out := c.do("POST", path+"/snapshots", `{"name":"bad_name"}`); code != 400 {
+		t.Fatalf("invalid chars: %d", code)
+	} else if msgs := out["message"].([]any); len(msgs) != 1 || msgs[0] != "Snapshot name must contain only letters, numbers, spaces, dashes." {
+		t.Fatalf("invalid-char messages: %v", msgs)
 	}
 	if code, _ := c.do("POST", "/v1/compute/instances/1/snapshots", `{"name":"a"}`); code != 404 {
 		t.Fatalf("unknown instance: %d", code)
@@ -202,12 +211,19 @@ func TestSnapshotsCRUDAndRollback(t *testing.T) {
 	}
 
 	// rollback to the first: newer ones disappear, driver restores it
+	auditPath := fmt.Sprintf("/v1/compute/snapshots/audits?instanceId=%.0f", instID)
+	_, before := c.do("GET", auditPath, "")
 	code, out := c.do("POST", path+"/snapshots/"+ids[0]+"/rollback", "")
 	if code != 200 || out["_links"] == nil {
 		t.Fatalf("rollback: %d %v", code, out)
 	}
 	if self := out["_links"].(map[string]any)["self"]; self != path+"/snapshots/"+ids[0]+"/rollback" {
 		t.Fatalf("rollback self link: %v", self)
+	}
+	// The live API does not add a snapshot audit entry for a rollback.
+	_, after := c.do("GET", auditPath, "")
+	if len(after["data"].([]any)) != len(before["data"].([]any)) {
+		t.Fatalf("rollback should not be audited: %v -> %v", before, after)
 	}
 	_, out = c.do("GET", path+"/snapshots", "")
 	left := out["data"].([]any)
@@ -221,8 +237,10 @@ func TestSnapshotsCRUDAndRollback(t *testing.T) {
 		t.Fatal("instance should be running after rollback")
 	}
 
-	if code, _ := c.do("POST", path+"/snapshots/nope/rollback", ""); code != 404 {
+	if code, out := c.do("POST", path+"/snapshots/nope/rollback", ""); code != 404 {
 		t.Fatalf("rollback unknown: %d", code)
+	} else if out["message"] != "Entry Snapshot not found by snapshotId = nope" {
+		t.Fatalf("rollback unknown message: %v", out)
 	}
 	if code, _ := c.do("DELETE", path+"/snapshots/"+ids[0], ""); code != 204 {
 		t.Fatalf("delete: %d", code)
@@ -434,6 +452,17 @@ func TestPrivateNetworks(t *testing.T) {
 	if pic["ip"] != "10.0.0.1" || pic["gateway"] != "10.0.0.0" || pic["netmaskCidr"] != float64(22) {
 		t.Fatalf("private ip config: %v", pic)
 	}
+	// The member's public ipConfig is expanded beyond the instance endpoint's
+	// compact form, and the extra region/error fields live does not send.
+	pub := insts[0].(map[string]any)["ipConfig"].(map[string]any)["v4"].(map[string]any)
+	if pub["netmask"] != "255.255.255.0" || pub["network"] == "" || pub["broadcast"] == "" {
+		t.Fatalf("member public ip config: %v", pub)
+	}
+	for _, extra := range []string{"regionSlug", "regionName", "dataCenterSlug", "dataCenterName", "errorMessage"} {
+		if _, ok := insts[0].(map[string]any)[extra]; ok {
+			t.Fatalf("member should not include %s: %v", extra, insts[0])
+		}
+	}
 	if _, leaked := got["_members"]; leaked {
 		t.Fatal("internal field leaked")
 	}
@@ -613,6 +642,15 @@ func TestFirewalls(t *testing.T) {
 	id := fw["firewallId"].(string)
 	if len(id) != 36 || len(fw["rules"].(map[string]any)["inbound"].([]any)) != 2 {
 		t.Fatalf("bad firewall: %v", fw)
+	}
+	// A rule without displayName comes back with null, like the live API.
+	code, out = c.do("POST", "/v1/firewalls", `{"name":"anon","status":"active","rules":{"inbound":[{"protocol":"tcp","destPorts":["22"],"srcCidr":{"ipv4":["AnyIPv4"]},"action":"accept","status":"active"}]}}`)
+	if code != 201 {
+		t.Fatalf("anon firewall: %d %v", code, out)
+	}
+	anon := first(out)["rules"].(map[string]any)["inbound"].([]any)[0].(map[string]any)
+	if anon["displayName"] != nil {
+		t.Fatalf("omitted displayName should be null: %v", anon)
 	}
 	if code, out = c.do("PATCH", "/v1/firewalls/"+id, `{"name":"web2","status":"inactive"}`); code != 200 || first(out)["name"] != "web2" || first(out)["status"] != "inactive" {
 		t.Fatalf("patch: %d %v", code, out)
@@ -853,6 +891,11 @@ func TestAudits(t *testing.T) {
 	c.do("POST", "/v1/compute/instances/"+iid+"/snapshots", `{"name":"s1"}`)
 	if count("/v1/compute/instances/actions/audits?instanceId="+iid) != 1 {
 		t.Fatal("action not audited")
+	}
+	_, out = c.do("GET", "/v1/compute/instances/actions/audits?instanceId="+iid, "")
+	change := first(out)["changes"].(map[string]any)["new"].(map[string]any)
+	if change["instanceAction"] != "stop" || change["instanceId"] != iid {
+		t.Fatalf("action audit changes: %v", change)
 	}
 	if count("/v1/tags/assignments/audits?resourceId="+iid) != 1 {
 		t.Fatal("assignment not audited")

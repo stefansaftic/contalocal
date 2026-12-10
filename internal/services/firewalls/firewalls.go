@@ -155,7 +155,7 @@ func convert(rs []rule) ([]any, string) {
 		if !validCIDRs(r.SrcCidr.IPv4, false) || !validCIDRs(r.SrcCidr.IPv6, true) {
 			return nil, at + "srcCidr contains an invalid IPv4/IPv6 CIDR"
 		}
-		dn := ""
+		var dn any
 		if r.DisplayName != nil {
 			dn = *r.DisplayName
 		}

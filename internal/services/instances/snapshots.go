@@ -37,17 +37,47 @@ type snapBody struct {
 	Description *string `json:"description"`
 }
 
-func (b snapBody) validate(requireName bool) string {
-	if b.Name == nil && requireName {
-		return "name should not be empty"
-	}
-	if b.Name != nil && (len(*b.Name) < 1 || len(*b.Name) > 30) {
-		return "name must be between 1 and 30 characters"
+func (b snapBody) validate(requireName bool) []string {
+	var out []string
+	if b.Name == nil {
+		if requireName {
+			// The live validator reports every name rule for a missing name.
+			out = append(out,
+				"Snapshot name must contain only letters, numbers, spaces, dashes.",
+				"name must be shorter than or equal to 30 characters",
+				"name must be longer than or equal to 1 characters",
+				"name must be a string",
+			)
+		}
+	} else {
+		name := *b.Name
+		if name == "" || !validSnapshotName(name) {
+			out = append(out, "Snapshot name must contain only letters, numbers, spaces, dashes.")
+		}
+		if len(name) > 30 {
+			out = append(out, "name must be shorter than or equal to 30 characters")
+		}
+		if name == "" {
+			out = append(out, "name must be longer than or equal to 1 characters")
+		}
 	}
 	if b.Description != nil && len(*b.Description) > 255 {
-		return "description must be at most 255 characters"
+		out = append(out, "description must be shorter than or equal to 255 characters")
 	}
-	return ""
+	return out
+}
+
+// validSnapshotName reports whether name uses only the characters the live API
+// accepts: letters, numbers, spaces and dashes.
+func validSnapshotName(name string) bool {
+	for _, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == ' ', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (x *Snapshots) instance(w http.ResponseWriter, r *http.Request) (int64, store.Doc, bool) {
@@ -76,7 +106,7 @@ func (x *Snapshots) find(w http.ResponseWriter, r *http.Request) (int64, store.D
 		return 0, nil, nil, false
 	}
 	if !found {
-		httpx.Error(w, 404, "Snapshot not found")
+		httpx.Error(w, 404, "Entry Snapshot not found by snapshotId = "+r.PathValue("snapshotId"))
 		return 0, nil, nil, false
 	}
 	return id, inst, sn, true
@@ -111,8 +141,8 @@ func (x *Snapshots) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(true); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(true); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
 		return
 	}
 	if err := allow(inst, "running", "stopped"); err != nil {
@@ -189,8 +219,8 @@ func (x *Snapshots) update(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(false); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(false); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
 		return
 	}
 	if b.Name != nil {

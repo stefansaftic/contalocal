@@ -229,15 +229,13 @@ func classifyInstance(m string, s []string, edit bool) (event, bool) {
 	case n == 4 && m == http.MethodPost && s[3] == "regionChange":
 		return event{kind: "instances", action: "UPDATED", ids: inst(2)}, true
 	case n == 5 && m == http.MethodPost && s[3] == "actions":
-		return event{kind: "instance-actions", action: "CREATED", ids: inst(2), change: map[string]any{"action": s[4]}}, true
+		return event{kind: "instance-actions", action: "CREATED", ids: inst(2),
+			change: map[string]any{"instanceId": s[2], "instanceAction": s[4]}}, true
 	case n == 4 && m == http.MethodPost && s[3] == "snapshots":
 		return event{kind: "snapshots", action: "CREATED", ids: inst(2), bodyField: "snapshotId"}, true
 	case n == 5 && edit && m != http.MethodPut && s[3] == "snapshots":
 		return event{kind: "snapshots", action: actionFor(m),
 			ids: map[string]string{"instanceId": s[2], "snapshotId": s[4]}}, true
-	case n == 6 && m == http.MethodPost && s[3] == "snapshots" && s[5] == "rollback":
-		return event{kind: "snapshots", action: "UPDATED",
-			ids: map[string]string{"instanceId": s[2], "snapshotId": s[4]}, change: map[string]any{"operation": "rollback"}}, true
 	}
 	return event{}, false
 }

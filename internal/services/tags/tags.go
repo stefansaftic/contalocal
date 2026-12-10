@@ -96,7 +96,7 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	color, desc := defColor, ""
+	color, desc := defColor, any(nil)
 	if b.Color != nil {
 		color = *b.Color
 	}

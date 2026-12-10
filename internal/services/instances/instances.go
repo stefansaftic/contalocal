@@ -502,7 +502,7 @@ func (s *Service) reinstall(w http.ResponseWriter, r *http.Request) {
 // action builds the handler for POST .../actions/<name>.
 func (s *Service) action(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, _, ok := s.find(w, r)
+		id, doc, ok := s.find(w, r)
 		if !ok {
 			return
 		}
@@ -534,7 +534,7 @@ func (s *Service) action(name string) http.HandlerFunc {
 			from = []string{"running", "rescue"}
 			steps = []step{{"stopped", func(c context.Context) error { return s.drv.Stop(c, id) }}}
 		case "restart":
-			from = []string{"running"}
+			from = []string{"running", "stopped"}
 			steps = []step{
 				{"running", func(c context.Context) error { return s.drv.Restart(c, id) }},
 				{"running", func(c context.Context) error {
@@ -579,6 +579,17 @@ func (s *Service) action(name string) http.HandlerFunc {
 			return true, nil
 		})
 		if err != nil {
+			var c conflict
+			if errors.As(err, &c) {
+				switch {
+				case name == "start" && str(doc["status"]) == "running":
+					httpx.Error(w, 400, "Bad Request Instance is already running!")
+					return
+				case (name == "stop" || name == "shutdown") && str(doc["status"]) == "stopped":
+					httpx.Error(w, 400, "Bad Request Instance is already stopped!")
+					return
+				}
+			}
 			s.fail(w, err)
 			return
 		}
@@ -1022,7 +1033,7 @@ func withAddOn(addOns []any, id int64) []any {
 
 // upgrade adds the private-networking and/or backup add-on. Product upgrades
 // (offerId) are not implemented. Re-requesting an add-on the instance already
-// has is a no-op, so retries are safe.
+// has returns 409, like the live API.
 func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := s.find(w, r)
 	if !ok {
@@ -1044,7 +1055,7 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(want) == 0 {
-		httpx.Error(w, 400, "specify privateNetworking and/or backup (as empty objects)")
+		httpx.Error(w, 400, "Bad Request Please do not provide an empty request body.")
 		return
 	}
 	d, _, err := s.m.mutate(id, false, func(d store.Doc) (bool, error) {
@@ -1052,6 +1063,23 @@ func (s *Service) upgrade(w http.ResponseWriter, r *http.Request) {
 			return false, err
 		}
 		cur, _ := d["addOns"].([]any)
+		for _, w := range want {
+			for _, a := range cur {
+				m, ok := a.(map[string]any)
+				if !ok {
+					continue
+				}
+				f, ok := m["id"].(float64)
+				if !ok || int64(f) != w {
+					continue
+				}
+				label := "Private Networking"
+				if w == catalog.AddOnIDs["backup"] {
+					label = "Backup"
+				}
+				return false, conflict(fmt.Sprintf("This instance with instanceId %d alredy has the addon for %s.", id, label))
+			}
+		}
 		// stored numbers come back as float64; normalise before comparing
 		norm := make([]any, 0, len(cur)+len(want))
 		for _, a := range cur {

@@ -213,6 +213,39 @@ func nextIP(c string, used map[int64]string) string {
 	}
 }
 
+// memberIPConfig expands the compact public ipConfig used by the instance
+// endpoint into the form the real API returns for private-network members,
+// which also carries the IPv4 netmask, network and broadcast addresses.
+func memberIPConfig(in store.Doc) map[string]any {
+	cfg, _ := in["ipConfig"].(map[string]any)
+	out := map[string]any{}
+	for k, v := range cfg {
+		out[k] = v
+	}
+	v4, _ := cfg["v4"].(map[string]any)
+	ip, _ := v4["ip"].(string)
+	cidr, _ := v4["netmaskCidr"].(float64)
+	addr := net.ParseIP(ip).To4()
+	if addr == nil || cidr <= 0 || cidr > 32 {
+		return out
+	}
+	mask := net.CIDRMask(int(cidr), 32)
+	network := addr.Mask(mask)
+	broadcast := make(net.IP, net.IPv4len)
+	for i := range broadcast {
+		broadcast[i] = network[i] | ^mask[i]
+	}
+	wide := map[string]any{}
+	for k, v := range v4 {
+		wide[k] = v
+	}
+	wide["netmask"] = net.IP(mask).String()
+	wide["network"] = network.String()
+	wide["broadcast"] = broadcast.String()
+	out["v4"] = wide
+	return out
+}
+
 func members(d store.Doc) []int64 {
 	var out []int64
 	arr, _ := d["_members"].([]any)
@@ -242,13 +275,10 @@ func (s *Service) view(d store.Doc) map[string]any {
 		if !ok {
 			continue
 		}
-		region := str(in["region"])
 		entry := map[string]any{
 			"instanceId": in["instanceId"], "displayName": in["displayName"], "name": in["name"],
-			"status": memberStatus(d, id), "errorMessage": str(in["errorMessage"]),
-			"productId": in["productId"], "ipConfig": in["ipConfig"],
-			"regionSlug": region, "regionName": in["regionName"],
-			"dataCenterSlug": region + "1", "dataCenterName": in["dataCenter"],
+			"status": memberStatus(d, id), "productId": in["productId"],
+			"ipConfig": memberIPConfig(in),
 		}
 		if ip := ips[id]; ip != "" {
 			// The real API models private IPs as a list, even with one address

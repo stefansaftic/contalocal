@@ -132,14 +132,21 @@ func TestInstanceLifecycleInstant(t *testing.T) {
 
 	path := fmt.Sprintf("/v1/compute/instances/%.0f", id)
 	act := func(a string) int { code, _ := c.do("POST", path+"/actions/"+a, ""); return code }
-	if act("start") != 409 {
-		t.Fatal("start on running should conflict")
+	if act("start") != 400 {
+		t.Fatal("start on running should be 400")
 	}
 	if act("stop") != 201 || c.status(id) != "stopped" {
 		t.Fatalf("stop -> %s", c.status(id))
 	}
-	if act("restart") != 409 {
-		t.Fatal("restart on stopped should conflict")
+	// The live API starts a stopped instance on restart.
+	if act("restart") != 201 || c.status(id) != "running" {
+		t.Fatalf("restart on stopped -> %s", c.status(id))
+	}
+	if act("start") != 400 {
+		t.Fatal("second start on running should be 400")
+	}
+	if act("stop") != 201 || c.status(id) != "stopped" {
+		t.Fatalf("stop -> %s", c.status(id))
 	}
 	if act("start") != 201 || c.status(id) != "running" {
 		t.Fatalf("start -> %s", c.status(id))
@@ -278,11 +285,16 @@ func TestInstanceAddOnsAndUpgrade(t *testing.T) {
 	if code, out := c.do("POST", path+"/upgrade", `{"offerId":203}`); code != 501 {
 		t.Fatalf("product upgrade: %d %v", code, out)
 	}
-	for i := 0; i < 2; i++ { // second call must be a harmless no-op
-		code, out := c.do("POST", path+"/upgrade", `{"privateNetworking":{},"backup":{}}`)
-		if code != 200 || first(out)["instanceId"] != id {
-			t.Fatalf("upgrade %d: %d %v", i, code, out)
-		}
+	// A request that includes an add-on the instance already has is rejected,
+	// like the live API; add the missing one on its own instead.
+	if code, out := c.do("POST", path+"/upgrade", `{"privateNetworking":{},"backup":{}}`); code != 409 {
+		t.Fatalf("upgrade with existing add-on: %d %v", code, out)
+	}
+	if code, out := c.do("POST", path+"/upgrade", `{"privateNetworking":{}}`); code != 200 || first(out)["instanceId"] != id {
+		t.Fatalf("upgrade: %d %v", code, out)
+	}
+	if code, _ := c.do("POST", path+"/upgrade", `{"privateNetworking":{}}`); code != 409 {
+		t.Fatalf("re-adding an add-on should be 409, got %d", code)
 	}
 	_, out = c.do("GET", path, "")
 	if n := len(first(out)["addOns"].([]any)); n != 2 {
