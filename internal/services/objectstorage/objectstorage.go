@@ -14,7 +14,10 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net/http"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +70,9 @@ func (*Service) Name() string { return "object-storages" }
 func (s *Service) Register(r *server.Router, d server.Deps) {
 	s.d = d
 	r.HandleOpen("GET", "/_contalocal/object-storage", s.connection)
+	r.HandleOpen("GET", "/_contalocal/s3/buckets", s.s3Buckets)
+	r.HandleOpen("GET", "/_contalocal/s3/buckets/{bucket}/objects", s.s3Objects)
+	r.HandleOpen("GET", "/_contalocal/s3/buckets/{bucket}/object", s.s3Object)
 	r.Handle("GET", "/v1/object-storages", s.list)
 	r.Handle("POST", "/v1/object-storages", s.create)
 	r.Handle("GET", "/v1/object-storages/{objectStorageId}", s.get)
@@ -334,29 +340,142 @@ func (s *Service) usageCached(ctx context.Context, doc store.Doc) s3.Usage {
 }
 
 // usage reads the gateway's totals, trying the public endpoint first and the
-// internal one second, so the emulator works whether it runs on the host or in
-// a container next to s3gw.
+// internal one second.
 func (s *Service) usage(ctx context.Context, doc store.Doc) (s3.Usage, error) {
-	cfg := s3.Config{
-		AccessKey: s.d.Cfg.S3AccessKey,
-		SecretKey: s.d.Cfg.S3SecretKey,
-		CAFile:    s.d.Cfg.S3CACert,
-	}
 	var last error
-	seen := map[string]bool{}
-	for _, endpoint := range []string{s.s3URL(str(doc["_regionCode"])), s.d.Cfg.S3InternalURL} {
-		if endpoint == "" || seen[endpoint] {
-			continue
-		}
-		seen[endpoint] = true
-		cfg.Endpoint = endpoint
-		usage, err := s3.Stats(ctx, cfg)
+	for _, endpoint := range s.s3Endpoints() {
+		usage, err := s3.Stats(ctx, s.s3Config(endpoint))
 		if err == nil {
 			return usage, nil
 		}
 		last = err
 	}
 	return s3.Usage{}, last
+}
+
+// s3Endpoints returns the gateway endpoints to try, in order. The internal one
+// is skipped when it duplicates the public one or is empty.
+func (s *Service) s3Endpoints() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, endpoint := range []string{s.s3URL("EU"), s.d.Cfg.S3InternalURL} {
+		if endpoint == "" || seen[endpoint] {
+			continue
+		}
+		seen[endpoint] = true
+		out = append(out, endpoint)
+	}
+	return out
+}
+
+func (s *Service) s3Config(endpoint string) s3.Config {
+	return s3.Config{
+		Endpoint:  endpoint,
+		AccessKey: s.d.Cfg.S3AccessKey,
+		SecretKey: s.d.Cfg.S3SecretKey,
+		CAFile:    s.d.Cfg.S3CACert,
+	}
+}
+
+// ---- bucket browser (emulator-only admin API) ----
+
+var bucketNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+
+func validBucket(name string) bool {
+	return bucketNameRe.MatchString(name) && !strings.Contains(name, "..")
+}
+
+func (s *Service) s3Buckets(w http.ResponseWriter, r *http.Request) {
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		buckets, err := s3.Buckets(r.Context(), s.s3Config(endpoint))
+		if err == nil {
+			httpx.JSON(w, 200, map[string]any{"buckets": buckets})
+			return
+		}
+		last = err
+	}
+	s3Fail(w, last)
+}
+
+func (s *Service) s3Objects(w http.ResponseWriter, r *http.Request) {
+	bucket := r.PathValue("bucket")
+	if !validBucket(bucket) {
+		httpx.Error(w, 400, "invalid bucket name")
+		return
+	}
+	q := r.URL.Query()
+	max, _ := strconv.Atoi(q.Get("max-keys"))
+	opts := s3.ListOptions{
+		Prefix:  q.Get("prefix"),
+		MaxKeys: max,
+		Token:   q.Get("continuation-token"),
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		page, err := s3.Objects(r.Context(), s.s3Config(endpoint), bucket, opts)
+		if err == nil {
+			httpx.JSON(w, 200, page)
+			return
+		}
+		last = err
+	}
+	if last != nil && strings.Contains(last.Error(), "NoSuchBucket") {
+		httpx.Error(w, 404, "bucket "+bucket+" not found")
+		return
+	}
+	s3Fail(w, last)
+}
+
+func (s *Service) s3Object(w http.ResponseWriter, r *http.Request) {
+	bucket := r.PathValue("bucket")
+	key := r.URL.Query().Get("key")
+	if !validBucket(bucket) {
+		httpx.Error(w, 400, "invalid bucket name")
+		return
+	}
+	if key == "" {
+		httpx.Error(w, 400, "key is required")
+		return
+	}
+	var last error
+	for _, endpoint := range s.s3Endpoints() {
+		resp, err := s3.GetObject(r.Context(), s.s3Config(endpoint), bucket, key)
+		if err != nil {
+			last = err
+			continue
+		}
+		defer resp.Body.Close()
+		name := path.Base(key)
+		if name == "." || name == "/" {
+			name = "object"
+		}
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		if l := resp.Header.Get("Content-Length"); l != "" {
+			w.Header().Set("Content-Length", l)
+		}
+		if lm := resp.Header.Get("Last-Modified"); lm != "" {
+			w.Header().Set("Last-Modified", lm)
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, resp.Body)
+		return
+	}
+	if last != nil && strings.Contains(last.Error(), "NoSuchKey") {
+		httpx.Error(w, 404, "object "+key+" not found")
+		return
+	}
+	s3Fail(w, last)
+}
+
+func s3Fail(w http.ResponseWriter, err error) {
+	msg := "S3 gateway unreachable"
+	if err != nil {
+		msg += ": " + err.Error()
+	}
+	httpx.Error(w, 502, msg)
 }
 
 // round keeps API numbers readable while staying deterministic.

@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,7 +51,8 @@ type Usage struct {
 
 type listBucketsResult struct {
 	Buckets []struct {
-		Name string `xml:"Name"`
+		Name         string `xml:"Name"`
+		CreationDate string `xml:"CreationDate"`
 	} `xml:"Buckets>Bucket"`
 }
 
@@ -58,19 +60,50 @@ type listObjectsResult struct {
 	IsTruncated           bool   `xml:"IsTruncated"`
 	NextContinuationToken string `xml:"NextContinuationToken"`
 	Contents              []struct {
-		Key  string `xml:"Key"`
-		Size int64  `xml:"Size"`
+		Key          string `xml:"Key"`
+		Size         int64  `xml:"Size"`
+		LastModified string `xml:"LastModified"`
+		ETag         string `xml:"ETag"`
 	} `xml:"Contents"`
+	CommonPrefixes []struct {
+		Prefix string `xml:"Prefix"`
+	} `xml:"CommonPrefixes"`
+}
+
+// Bucket is one bucket on the gateway.
+type Bucket struct {
+	Name         string `json:"name"`
+	CreationDate string `json:"creationDate"`
+}
+
+// Object is one object (key) in a bucket.
+type Object struct {
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	LastModified string `json:"lastModified"`
+	ETag         string `json:"etag"`
+}
+
+// ObjectPage is one page of a bucket listing, with folder-like prefixes.
+type ObjectPage struct {
+	Objects   []Object `json:"objects"`
+	Prefixes  []string `json:"prefixes"`
+	NextToken string   `json:"nextToken,omitempty"`
+}
+
+// ListOptions narrows a bucket listing.
+type ListOptions struct {
+	Prefix    string
+	Delimiter string
+	MaxKeys   int
+	Token     string
 }
 
 // Stats lists every bucket and object on the gateway and returns the totals.
 func Stats(ctx context.Context, c Config) (Usage, error) {
-	u, err := url.Parse(c.Endpoint)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return Usage{}, fmt.Errorf("s3: invalid endpoint %q", c.Endpoint)
-	}
-	if c.AccessKey == "" || c.SecretKey == "" {
-		return Usage{}, fmt.Errorf("s3: credentials are not configured")
+	u, err := endpointURL(c)
+	if err != nil {
+		return Usage{}, err
 	}
 	client := newClient(u.Scheme, c.CAFile)
 	var usage Usage
@@ -89,7 +122,109 @@ func Stats(ctx context.Context, c Config) (Usage, error) {
 	return usage, nil
 }
 
-func newClient(scheme, caFile string) *http.Client {
+// Buckets lists every bucket on the gateway.
+func Buckets(ctx context.Context, c Config) ([]Bucket, error) {
+	u, err := endpointURL(c)
+	if err != nil {
+		return nil, err
+	}
+	var out listBucketsResult
+	if err := do(ctx, newClient(u.Scheme, c.CAFile), c, "/", nil, &out); err != nil {
+		return nil, err
+	}
+	buckets := make([]Bucket, 0, len(out.Buckets))
+	for _, b := range out.Buckets {
+		if b.Name == "" {
+			continue
+		}
+		buckets = append(buckets, Bucket{Name: b.Name, CreationDate: b.CreationDate})
+	}
+	return buckets, nil
+}
+
+// Objects lists one page of a bucket. Delimiter defaults to "/", which makes
+// the gateway return folder-like CommonPrefixes for the console.
+func Objects(ctx context.Context, c Config, bucket string, opt ListOptions) (ObjectPage, error) {
+	u, err := endpointURL(c)
+	if err != nil {
+		return ObjectPage{}, err
+	}
+	q := url.Values{"list-type": {"2"}}
+	if opt.Prefix != "" {
+		q.Set("prefix", opt.Prefix)
+	}
+	delimiter := opt.Delimiter
+	if delimiter == "" {
+		delimiter = "/"
+	}
+	q.Set("delimiter", delimiter)
+	max := opt.MaxKeys
+	if max <= 0 {
+		max = 200
+	}
+	if max > 1000 {
+		max = 1000
+	}
+	q.Set("max-keys", strconv.Itoa(max))
+	if opt.Token != "" {
+		q.Set("continuation-token", opt.Token)
+	}
+	var page listObjectsResult
+	if err := do(ctx, newClient(u.Scheme, c.CAFile), c, "/"+bucket, q, &page); err != nil {
+		return ObjectPage{}, err
+	}
+	out := ObjectPage{Objects: make([]Object, 0, len(page.Contents)), Prefixes: make([]string, 0, len(page.CommonPrefixes))}
+	for _, o := range page.Contents {
+		out.Objects = append(out.Objects, Object{
+			Key: o.Key, Size: o.Size, LastModified: o.LastModified,
+			ETag: strings.Trim(o.ETag, `"`),
+		})
+	}
+	for _, p := range page.CommonPrefixes {
+		if p.Prefix != "" {
+			out.Prefixes = append(out.Prefixes, p.Prefix)
+		}
+	}
+	if page.IsTruncated {
+		out.NextToken = page.NextContinuationToken
+	}
+	return out, nil
+}
+
+// GetObject opens an object for reading. The caller closes the body.
+func GetObject(ctx context.Context, c Config, bucket, key string) (*http.Response, error) {
+	u, err := endpointURL(c)
+	if err != nil {
+		return nil, err
+	}
+	req, err := newRequest(ctx, c, http.MethodGet, "/"+bucket+"/"+key, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := newStreamClient(u.Scheme, c.CAFile).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("s3: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("s3: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	return resp, nil
+}
+
+func endpointURL(c Config) (*url.URL, error) {
+	u, err := url.Parse(c.Endpoint)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("s3: invalid endpoint %q", c.Endpoint)
+	}
+	if c.AccessKey == "" || c.SecretKey == "" {
+		return nil, fmt.Errorf("s3: credentials are not configured")
+	}
+	return u, nil
+}
+
+func newTransport(scheme, caFile string) *http.Transport {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if scheme == "https" && caFile != "" {
 		// A missing or unreadable CA is not fatal: keep the system roots so the
@@ -104,16 +239,22 @@ func newClient(scheme, caFile string) *http.Client {
 			}
 		}
 	}
-	return &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: tlsCfg,
-			DialContext:     (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-			// A dead endpoint should fail fast so the caller can try the
-			// internal one and fall back to zeros.
-			ResponseHeaderTimeout: 5 * time.Second,
-		},
+	return &http.Transport{
+		TLSClientConfig: tlsCfg,
+		DialContext:     (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+		// A dead endpoint should fail fast so the caller can try the
+		// internal one and fall back to zeros.
+		ResponseHeaderTimeout: 5 * time.Second,
 	}
+}
+
+func newClient(scheme, caFile string) *http.Client {
+	return &http.Client{Timeout: 15 * time.Second, Transport: newTransport(scheme, caFile)}
+}
+
+// newStreamClient has no overall timeout, so object downloads can be large.
+func newStreamClient(scheme, caFile string) *http.Client {
+	return &http.Client{Transport: newTransport(scheme, caFile)}
 }
 
 func listBuckets(ctx context.Context, client *http.Client, c Config) ([]string, error) {
@@ -154,21 +295,10 @@ func listObjects(ctx context.Context, client *http.Client, c Config, bucket stri
 }
 
 func do(ctx context.Context, client *http.Client, c Config, path string, query url.Values, out any) error {
-	u, err := url.Parse(c.Endpoint)
-	if err != nil {
-		return fmt.Errorf("s3: invalid endpoint: %w", err)
-	}
-	u.Path = path
-	u.RawQuery = canonicalQuery(query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := newRequest(ctx, c, http.MethodGet, path, query)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("x-amz-content-sha256", emptyPayload)
-	now := time.Now().UTC()
-	req.Header.Set("x-amz-date", now.Format(amzDateFormat))
-	Sign(req, c, now)
-
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("s3: %w", err)
@@ -182,6 +312,27 @@ func do(ctx context.Context, client *http.Client, c Config, path string, query u
 		return fmt.Errorf("s3: decoding response: %w", err)
 	}
 	return nil
+}
+
+// newRequest builds and signs a gateway request. RawPath is set explicitly so
+// object keys are RFC 3986-encoded exactly as they are signed.
+func newRequest(ctx context.Context, c Config, method, path string, query url.Values) (*http.Request, error) {
+	u, err := url.Parse(c.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("s3: invalid endpoint: %w", err)
+	}
+	u.Path = path
+	u.RawPath = uriEncodePath(path)
+	u.RawQuery = canonicalQuery(query)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-amz-content-sha256", emptyPayload)
+	now := time.Now().UTC()
+	req.Header.Set("x-amz-date", now.Format(amzDateFormat))
+	Sign(req, c, now)
+	return req, nil
 }
 
 // Sign adds an AWS Signature Version 4 Authorization header to req. It is
@@ -296,6 +447,15 @@ func uriEncode(s string) string {
 		b.WriteByte(hex[c&0x0f])
 	}
 	return b.String()
+}
+
+// uriEncodePath encodes each path segment but keeps the separators.
+func uriEncodePath(p string) string {
+	parts := strings.Split(p, "/")
+	for i, part := range parts {
+		parts[i] = uriEncode(part)
+	}
+	return strings.Join(parts, "/")
 }
 
 func signingKey(secret, date, region string) []byte {

@@ -16,6 +16,13 @@ const one = (res) => (res && Array.isArray(res.data) ? res.data[0] : null);
 const many = (res) => (res && Array.isArray(res.data) ? res.data : []);
 const fmtDate = (s) => (s ? new Date(s).toLocaleString() : '—');
 const fmtBytes = (mb) => (mb ? Math.round(mb / 1024) + ' GB' : '—');
+const fmtSize = (b) => {
+  if (b === null || b === undefined) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let n = Number(b), i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? n : n.toFixed(1)) + ' ' + units[i];
+};
 const statusBadge = (s) => '<span class="badge badge-' + esc(s) + '">' + esc(s) + '</span>';
 
 const PRODUCTS = [
@@ -600,7 +607,7 @@ async function viewStorage() {
   return {
     title: 'Object storage',
     subtitle: list.length + ' storage(s) · S3 data plane on s3gw',
-    actions: '<button class="btn" data-act="refresh">Refresh</button><button class="btn primary" data-act="storage-create-open">Order storage</button>',
+    actions: '<a class="btn" href="#/buckets">Browse buckets</a><button class="btn" data-act="refresh">Refresh</button><button class="btn primary" data-act="storage-create-open">Order storage</button>',
     body: list.length
       ? '<div class="card"><table><thead><tr><th>Name</th><th>Region</th><th>Status</th><th>Space</th><th>S3 URL</th><th></th></tr></thead><tbody>' +
         list.map((s) => '<tr><td><strong>' + esc(s.displayName || s.objectStorageId) + '</strong><div class="muted small mono">' + esc(s.objectStorageId) + '</div></td>' +
@@ -609,11 +616,120 @@ async function viewStorage() {
           '<td class="mono small">' + esc(s.s3Url || '—') + '</td>' +
           '<td><div class="actions"><button class="btn small" data-act="storage-rename" data-id="' + esc(s.objectStorageId) + '" data-name="' + esc(s.displayName || '') + '">Rename</button>' +
           '<button class="btn small danger" data-act="storage-cancel" data-id="' + esc(s.objectStorageId) + '">Cancel</button></div></td></tr>').join('') +
-        '</tbody></table><p class="small muted" style="margin:12px 0 0">Buckets and objects live in the S3 gateway, not in this metadata API. Use <code>aws s3</code> or <code>rclone</code> against the S3 URL.</p></div>'
+        '</tbody></table><p class="small muted" style="margin:12px 0 0">Buckets and objects live in the S3 gateway, not in this metadata API. Browse them here or use <code>aws s3</code> / <code>rclone</code> against the S3 URL.</p></div>'
       : empty('No object storage ordered.'),
     after: bindTableRows,
   };
 }
+
+/* ---------------- buckets (S3 gateway browser) ---------------- */
+
+const objectsUrl = (bucket, prefix, token) => {
+  const q = new URLSearchParams({ prefix: prefix || '', 'max-keys': '200' });
+  if (token) q.set('continuation-token', token);
+  return '/_contalocal/s3/buckets/' + encodeURIComponent(bucket) + '/objects?' + q.toString();
+};
+const downloadUrl = (bucket, key) =>
+  '/_contalocal/s3/buckets/' + encodeURIComponent(bucket) + '/object?key=' + encodeURIComponent(key);
+
+function gatewayHint(err) {
+  return '<div class="card"><p><strong>The S3 gateway is not reachable.</strong></p>' +
+    '<p class="muted">Buckets and objects live in s3gw. Start it with <code>make s3</code> or ' +
+    '<code>docker compose --profile object-storage up</code>, and set <code>CONTA_LOCAL_S3_URL</code> if it listens elsewhere.</p>' +
+    (err && err.message ? '<p class="small muted mono">' + esc(err.message) + '</p>' : '') + '</div>';
+}
+
+function bucketCrumbs(bucket, prefix) {
+  const base = '#/buckets/' + encodeURIComponent(bucket);
+  let acc = '';
+  let out = '<a href="' + base + '">' + esc(bucket) + '</a>';
+  for (const part of (prefix || '').split('/').filter(Boolean)) {
+    acc += part + '/';
+    out += ' / <a href="' + base + '?prefix=' + encodeURIComponent(acc) + '">' + esc(part) + '</a>';
+  }
+  return out;
+}
+
+function objectRows(bucket, page, prefix) {
+  const cut = (prefix || '').length;
+  const folders = (page.prefixes || []).map((p) =>
+    '<tr class="clickable" data-href="#/buckets/' + encodeURIComponent(bucket) + '?prefix=' + encodeURIComponent(p) + '">' +
+    '<td class="mono">▸ ' + esc(p.slice(cut)) + '</td><td colspan="3" class="muted small">folder</td></tr>').join('');
+  const objects = (page.objects || []).map((o) =>
+    '<tr><td class="mono">' + esc(o.key.slice(cut)) + (o.etag ? '<div class="muted small mono">' + esc(o.etag) + '</div>' : '') + '</td>' +
+    '<td class="nowrap">' + esc(fmtSize(o.size)) + '</td><td class="nowrap">' + esc(fmtDate(o.lastModified)) + '</td>' +
+    '<td><a class="btn small" download href="' + esc(downloadUrl(bucket, o.key)) + '">Download</a></td></tr>').join('');
+  return folders + objects;
+}
+
+async function viewBuckets() {
+  let res;
+  try {
+    res = await api('/_contalocal/s3/buckets');
+  } catch (err) {
+    return {
+      title: 'Buckets',
+      subtitle: 'S3 gateway',
+      actions: '<a class="btn" href="#/storage">Object storage</a><button class="btn" data-act="refresh">Refresh</button>',
+      body: gatewayHint(err),
+    };
+  }
+  const list = res.buckets || [];
+  return {
+    title: 'Buckets',
+    subtitle: list.length + ' bucket(s) in the S3 gateway',
+    actions: '<a class="btn" href="#/storage">Object storage</a><button class="btn" data-act="refresh">Refresh</button>',
+    body: list.length
+      ? '<div class="card"><table><thead><tr><th>Bucket</th><th>Created</th><th></th></tr></thead><tbody>' +
+        list.map((b) => '<tr class="clickable" data-href="#/buckets/' + encodeURIComponent(b.name) + '">' +
+          '<td class="mono"><strong>' + esc(b.name) + '</strong></td>' +
+          '<td class="nowrap">' + esc(fmtDate(b.creationDate)) + '</td>' +
+          '<td><a class="btn small" href="#/buckets/' + encodeURIComponent(b.name) + '">Browse</a></td></tr>').join('') +
+        '</tbody></table><p class="small muted" style="margin:12px 0 0">Read-only view of the gateway. Use <code>aws s3</code> or <code>rclone</code> to upload, copy or delete.</p></div>'
+      : empty('No buckets yet. Create one with aws s3 mb or rclone.'),
+    after: bindTableRows,
+  };
+}
+
+async function viewBucket(bucket, prefix) {
+  let page;
+  try {
+    page = await api(objectsUrl(bucket, prefix, ''));
+  } catch (err) {
+    return {
+      title: bucket,
+      subtitle: 'S3 bucket',
+      actions: '<a class="btn" href="#/buckets">Buckets</a><button class="btn" data-act="refresh">Refresh</button>',
+      body: gatewayHint(err),
+    };
+  }
+  const emptyPage = !(page.objects && page.objects.length) && !(page.prefixes && page.prefixes.length);
+  return {
+    title: bucket,
+    subtitle: 'Bucket contents' + (prefix ? ' · ' + prefix : ''),
+    actions: '<a class="btn" href="#/buckets">Buckets</a><button class="btn" data-act="refresh">Refresh</button>',
+    body: '<div class="card">' +
+      '<div class="toolbar" style="margin-bottom:8px"><span class="small">' + bucketCrumbs(bucket, prefix) + '</span><span class="spacer"></span>' +
+      '<form data-form="bucket-filter" class="toolbar" style="margin:0">' +
+      '<input type="hidden" name="bucket" value="' + esc(bucket) + '">' +
+      '<input name="prefix" value="' + esc(prefix || '') + '" placeholder="prefix, e.g. logs/">' +
+      '<button class="btn small" type="submit">Go</button></form></div>' +
+      (emptyPage
+        ? empty('This prefix is empty.')
+        : '<table><thead><tr><th>Key</th><th>Size</th><th>Last modified</th><th></th></tr></thead><tbody id="bucket-rows">' +
+          objectRows(bucket, page, prefix) + '</tbody></table>') +
+      '<div class="toolbar" style="margin-top:10px;margin-bottom:0">' +
+      (page.nextToken ? '<button class="btn small" data-act="bucket-more" data-bucket="' + esc(bucket) + '" data-prefix="' + esc(prefix || '') + '" data-token="' + esc(page.nextToken) + '">Load more</button>' : '') +
+      '<span class="small muted">Read-only. Use aws s3 or rclone to upload or delete.</span></div></div>',
+    after: bindTableRows,
+  };
+}
+
+onForm('bucket-filter', async (data) => {
+  const bucket = data.bucket || '';
+  const prefix = data.prefix || '';
+  location.hash = '#/buckets/' + encodeURIComponent(bucket) + (prefix ? '?prefix=' + encodeURIComponent(prefix) : '');
+});
 
 /* ---------------- tags / secrets / iam / audits / api ---------------- */
 
@@ -1047,6 +1163,13 @@ const actions = {
     await api('/v1/object-storages/' + encodeURIComponent(el.dataset.id) + '/cancel', { method: 'PATCH', body: { cancelDate: null } });
     toast('Object storage cancelled'); render();
   },
+  'bucket-more': async (el) => {
+    const res = await api(objectsUrl(el.dataset.bucket, el.dataset.prefix, el.dataset.token));
+    const rows = document.getElementById('bucket-rows');
+    if (rows) rows.insertAdjacentHTML('beforeend', objectRows(el.dataset.bucket, res, el.dataset.prefix));
+    if (res.nextToken) el.dataset.token = res.nextToken;
+    else el.remove();
+  },
 
   'tag-create-open': () => modal('New tag',
     '<form data-form="create-tag"><div class="form-grid">' +
@@ -1117,8 +1240,10 @@ const routes = {
 async function render() {
   if (!state.token) { loginView(); return; }
   const hash = location.hash.replace(/^#\/?/, '');
-  const parts = hash.split('/').filter(Boolean);
-  state.route = hash;
+  const [pathOnly, queryString] = hash.split('?');
+  const parts = pathOnly.split('/').filter(Boolean);
+  const query = new URLSearchParams(queryString || '');
+  state.route = pathOnly;
   const name = parts[0] || 'overview';
   let view;
   try {
@@ -1126,6 +1251,8 @@ async function render() {
     else if (name === 'networks' && parts[1]) view = await viewNetwork(parts[1]);
     else if (name === 'firewalls' && parts[1]) view = await viewFirewall(parts[1]);
     else if (name === 'dns' && parts[1]) view = await viewZone(decodeURIComponent(parts.slice(1).join('/')));
+    else if (name === 'buckets' && parts[1]) view = await viewBucket(decodeURIComponent(parts[1]), query.get('prefix') || '');
+    else if (name === 'buckets') view = await viewBuckets();
     else if (name === 'instances' || name === 'networks' || name === 'firewalls' || name === 'dns' || name === 'storage' ||
       name === 'tags' || name === 'secrets' || name === 'iam' || name === 'audits' || name === 'api' || name === 'overview') {
       view = await routes[name]();

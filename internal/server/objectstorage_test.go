@@ -2,9 +2,11 @@ package server_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stefansaftic/contalocal/internal/audit"
@@ -292,5 +294,90 @@ func TestObjectStorageUsageStats(t *testing.T) {
 	st := first(out)
 	if st["usedSpaceTB"] != 0.75 || st["usedSpacePercentage"] != float64(75) || st["numberOfObjects"] != float64(2) {
 		t.Fatalf("stats from gateway: %v", st)
+	}
+}
+
+func TestObjectStorageBrowser(t *testing.T) {
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprint(w, `<ListAllMyBucketsResult><Buckets>
+				<Bucket><Name>backups</Name><CreationDate>2026-01-02T03:04:05.000Z</CreationDate></Bucket>
+			</Buckets></ListAllMyBucketsResult>`)
+		case "/backups":
+			if r.URL.Query().Get("prefix") != "dir/" || r.URL.Query().Get("delimiter") != "/" {
+				t.Errorf("listing query: %v", r.URL.Query())
+			}
+			fmt.Fprint(w, `<ListBucketResult><IsTruncated>false</IsTruncated>
+				<Contents><Key>dir/a.txt</Key><Size>5</Size><LastModified>2026-01-02T03:04:05.000Z</LastModified><ETag>&quot;abc&quot;</ETag></Contents>
+				<CommonPrefixes><Prefix>dir/sub/</Prefix></CommonPrefixes>
+			</ListBucketResult>`)
+		case "/backups/dir/a.txt":
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprint(w, "hello")
+		case "/missing":
+			w.WriteHeader(404)
+			fmt.Fprint(w, `<Error><Code>NoSuchBucket</Code></Error>`)
+		default:
+			t.Errorf("unexpected gateway path %q", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer gateway.Close()
+
+	cfg := config.Config{
+		TenantID: "DE", CustomerID: "1", APIUser: "owner@example.com",
+		S3URL: gateway.URL, S3AccessKey: "key", S3SecretKey: "secret",
+	}
+	c := newObjectStorageClient(t, cfg)
+
+	code, out := c.do("GET", "/_contalocal/s3/buckets", "")
+	if code != 200 {
+		t.Fatalf("buckets: %d %v", code, out)
+	}
+	buckets := out["buckets"].([]any)
+	if len(buckets) != 1 || buckets[0].(map[string]any)["name"] != "backups" {
+		t.Fatalf("buckets payload: %v", out)
+	}
+
+	code, out = c.do("GET", "/_contalocal/s3/buckets/backups/objects?prefix=dir%2F", "")
+	if code != 200 {
+		t.Fatalf("objects: %d %v", code, out)
+	}
+	objects := out["objects"].([]any)
+	if len(objects) != 1 || objects[0].(map[string]any)["key"] != "dir/a.txt" ||
+		objects[0].(map[string]any)["etag"] != "abc" {
+		t.Fatalf("objects payload: %v", out)
+	}
+	if prefixes := out["prefixes"].([]any); len(prefixes) != 1 || prefixes[0] != "dir/sub/" {
+		t.Fatalf("prefixes: %v", out)
+	}
+
+	resp, err := http.Get(c.ts.URL + "/_contalocal/s3/buckets/backups/object?key=dir%2Fa.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(body) != "hello" {
+		t.Fatalf("download: %d %q", resp.StatusCode, body)
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment;") {
+		t.Fatalf("content disposition: %q", resp.Header.Get("Content-Disposition"))
+	}
+
+	for path, want := range map[string]int{
+		"/_contalocal/s3/buckets/Bad_Bucket/objects": 400,
+		"/_contalocal/s3/buckets/backups/object":     400,
+		"/_contalocal/s3/buckets/missing/objects":    404,
+	} {
+		resp, err := http.Get(c.ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s = %d, want %d", path, resp.StatusCode, want)
+		}
 	}
 }
