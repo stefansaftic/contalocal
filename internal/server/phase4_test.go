@@ -152,7 +152,8 @@ func (c *client) newInstance(body string) (float64, string) {
 
 func TestSnapshotsCRUDAndRollback(t *testing.T) {
 	c, drv := newP4(t, 0)
-	instID, path := c.newInstance(`{"period":1}`)
+	// V159 (Cloud VPS Plus 4) has five snapshot slots, enough for this test.
+	instID, path := c.newInstance(`{"productId":"V159","period":1}`)
 
 	if code, _ := c.do("POST", path+"/snapshots", `{}`); code != 400 {
 		t.Fatalf("missing name: %d", code)
@@ -225,6 +226,27 @@ func TestSnapshotsCRUDAndRollback(t *testing.T) {
 	}
 	if code, _ := c.do("GET", path+"/snapshots/"+ids[0], ""); code != 404 {
 		t.Fatalf("get deleted: %d", code)
+	}
+}
+
+func TestSnapshotSlotLimit(t *testing.T) {
+	c, _ := newP4(t, 0)
+	// V153 (Cloud VPS 4) includes one snapshot slot.
+	_, path := c.newInstance(`{"period":1}`)
+	if code, out := c.do("POST", path+"/snapshots", `{"name":"one"}`); code != 201 {
+		t.Fatalf("first snapshot: %d %v", code, out)
+	}
+	code, out := c.do("POST", path+"/snapshots", `{"name":"two"}`)
+	if code != 402 {
+		t.Fatalf("second snapshot: %d %v", code, out)
+	}
+	if msg, _ := out["message"].(string); !strings.Contains(msg, "max limit of 1 snapshots") {
+		t.Fatalf("limit message: %v", out)
+	}
+	// Storage VPS plans include no snapshot slots.
+	_, path = c.newInstance(`{"productId":"V93","period":1}`)
+	if code, out := c.do("POST", path+"/snapshots", `{"name":"storage"}`); code != 402 {
+		t.Fatalf("storage snapshot: %d %v", code, out)
 	}
 }
 

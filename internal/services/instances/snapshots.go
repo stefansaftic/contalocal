@@ -119,6 +119,13 @@ func (x *Snapshots) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 409, err.Error())
 		return
 	}
+	// The live API enforces the plan's snapshot slots and returns 402 when they
+	// are full: Cloud VPS 4 has one, 6 has two, 8-18 have three, Plus plans
+	// have five, and Storage VPS/VDS have none.
+	if prod, ok := catalog.FindProduct(str(inst["productId"])); ok && len(x.forInstance(id)) >= prod.Snapshots {
+		httpx.Error(w, 402, fmt.Sprintf("Total snapshots exceed the total max limit of %d snapshots", prod.Snapshots))
+		return
+	}
 	// ids look like "snap<unix seconds>"; bump on collision within one instance
 	taken := map[string]bool{}
 	for _, sn := range x.forInstance(id) {

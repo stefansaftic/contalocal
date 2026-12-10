@@ -58,6 +58,9 @@ var DataCenters = []DataCenter{
 type Product struct {
 	ID, Name, Type          string
 	CPUCores, RAMMb, DiskMb int
+	// Snapshots is the number of snapshot slots included in the plan, from
+	// Contabo's 2026 plan table. 0 means snapshots are not available.
+	Snapshots int
 }
 
 // Store collection names shared across services.
@@ -129,28 +132,28 @@ var StandardImages = []Image{
 // the public 2026 pricing page. The API's V153 name remains "Cloud VPS 4
 // (2026)" in real instance responses.
 var Products = []Product{
-	{"V153", "Cloud VPS 4 (2026)", "ssd", 4, 8192, 102400},
-	{"V154", "Cloud VPS 6", "ssd", 6, 12288, 204800},
-	{"V155", "Cloud VPS 8", "ssd", 8, 24576, 307200},
-	{"V156", "Cloud VPS 12", "ssd", 12, 49152, 409600},
-	{"V157", "Cloud VPS 16", "ssd", 16, 65536, 512000},
-	{"V158", "Cloud VPS 18", "ssd", 18, 98304, 614400},
-	{"V159", "Cloud VPS Plus 4", "nvme", 4, 8192, 153600},
-	{"V160", "Cloud VPS Plus 6", "nvme", 6, 12288, 307200},
-	{"V161", "Cloud VPS Plus 8", "nvme", 8, 24576, 460800},
-	{"V162", "Cloud VPS Plus 12", "nvme", 12, 49152, 614400},
-	{"V163", "Cloud VPS Plus 16", "nvme", 16, 65536, 768000},
-	{"V164", "Cloud VPS Plus 18", "nvme", 18, 98304, 921600},
-	{"V93", "VPS 10 Storage", "ssd", 3, 8192, 307200},
-	{"V96", "VPS 20 Storage", "ssd", 4, 16384, 409600},
-	{"V99", "VPS 30 Storage", "ssd", 6, 24576, 1024000},
-	{"V102", "VPS 40 Storage", "ssd", 8, 32768, 1228800},
-	{"V105", "VPS 50 Storage", "ssd", 10, 40960, 1433600},
-	{"V8", "Cloud VDS S", "nvme", 6, 24576, 184320},
-	{"V9", "Cloud VDS M", "nvme", 8, 32768, 245760},
-	{"V10", "Cloud VDS L", "nvme", 12, 49152, 368640},
-	{"V11", "Cloud VDS XL", "nvme", 16, 65536, 491520},
-	{"V16", "Cloud VDS XXL", "nvme", 24, 98304, 737280},
+	{"V153", "Cloud VPS 4 (2026)", "ssd", 4, 8192, 102400, 1},
+	{"V154", "Cloud VPS 6", "ssd", 6, 12288, 204800, 2},
+	{"V155", "Cloud VPS 8", "ssd", 8, 24576, 307200, 3},
+	{"V156", "Cloud VPS 12", "ssd", 12, 49152, 409600, 3},
+	{"V157", "Cloud VPS 16", "ssd", 16, 65536, 512000, 3},
+	{"V158", "Cloud VPS 18", "ssd", 18, 98304, 614400, 3},
+	{"V159", "Cloud VPS Plus 4", "nvme", 4, 8192, 153600, 5},
+	{"V160", "Cloud VPS Plus 6", "nvme", 6, 12288, 307200, 5},
+	{"V161", "Cloud VPS Plus 8", "nvme", 8, 24576, 460800, 5},
+	{"V162", "Cloud VPS Plus 12", "nvme", 12, 49152, 614400, 5},
+	{"V163", "Cloud VPS Plus 16", "nvme", 16, 65536, 768000, 5},
+	{"V164", "Cloud VPS Plus 18", "nvme", 18, 98304, 921600, 5},
+	{"V93", "VPS 10 Storage", "ssd", 3, 8192, 307200, 0},
+	{"V96", "VPS 20 Storage", "ssd", 4, 16384, 409600, 0},
+	{"V99", "VPS 30 Storage", "ssd", 6, 24576, 1024000, 0},
+	{"V102", "VPS 40 Storage", "ssd", 8, 32768, 1228800, 0},
+	{"V105", "VPS 50 Storage", "ssd", 10, 40960, 1433600, 0},
+	{"V8", "Cloud VDS S", "nvme", 6, 24576, 184320, 0},
+	{"V9", "Cloud VDS M", "nvme", 8, 32768, 245760, 0},
+	{"V10", "Cloud VDS L", "nvme", 12, 49152, 368640, 0},
+	{"V11", "Cloud VDS XL", "nvme", 16, 65536, 491520, 0},
+	{"V16", "Cloud VDS XXL", "nvme", 24, 98304, 737280, 0},
 }
 
 // AddOnIDs maps add-on names used in create/upgrade request bodies to numeric
