@@ -1,6 +1,7 @@
 package rbac
 
 import (
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stefansaftic/contalocal/internal/store"
@@ -83,30 +84,80 @@ func TestAllow(t *testing.T) {
 		"roleId": float64(9), "admin": true, "accessAllResources": true,
 		"permissions": []any{},
 	})
+	mustPut(collRoles, "10", store.Doc{
+		"roleId": float64(10), "admin": false, "accessAllResources": false,
+		"permissions": []any{
+			map[string]any{
+				"apiName": "/v1/compute/instances", "actions": []any{"READ"},
+				"_tags": []any{float64(5)},
+			},
+			map[string]any{
+				"apiName": "/v1/compute/instances/:instanceId", "actions": []any{"READ"},
+				"_tags": []any{float64(5)},
+			},
+		},
+	})
+	mustPut(collUsers, "tagged", store.Doc{
+		"userId": "tagged", "email": "tagged@example.com", "enabled": true, "owner": false,
+		"_roles": []any{float64(10)},
+	})
+	mustPut(collAssignments, "5/instance/42", store.Doc{
+		"tagId": float64(5), "resourceType": "instance", "resourceId": "42",
+	})
 
 	c := New(st, "owner@example.com")
 	cases := []struct {
 		name, subject, method, pattern string
+		params                         map[string]string
 		want                           bool
 	}{
-		{"owner user", "owner@example.com", "DELETE", "/v1/tags/{tagId}", true},
-		{"configured owner before seed", "owner@example.com", "POST", "/v1/users", true},
-		{"unknown subject", "ghost@example.com", "GET", "/v1/tags", false},
-		{"granted read", "reader@example.com", "GET", "/v1/tags", true},
-		{"missing create", "reader@example.com", "POST", "/v1/tags", false},
-		{"other api", "reader@example.com", "GET", "/v1/firewalls", false},
-		{"concrete read", "reader@example.com", "GET", "/v1/secrets/{secretId}", true},
-		{"brace notation", "reader@example.com", "GET", "/v1/secrets/{secretId}", true},
-		{"brace notation denies write", "reader@example.com", "PATCH", "/v1/secrets/{secretId}", false},
-		{"admin role", "admin@example.com", "POST", "/v1/users", true},
-		{"disabled user", "disabled@example.com", "GET", "/v1/tags", false},
-		{"user without roles", "norole@example.com", "GET", "/v1/tags", false},
-		{"user id subject", "reader", "GET", "/v1/tags", true},
+		{"owner user", "owner@example.com", "DELETE", "/v1/tags/{tagId}", nil, true},
+		{"configured owner before seed", "owner@example.com", "POST", "/v1/users", nil, true},
+		{"unknown subject", "ghost@example.com", "GET", "/v1/tags", nil, false},
+		{"granted read", "reader@example.com", "GET", "/v1/tags", nil, true},
+		{"missing create", "reader@example.com", "POST", "/v1/tags", nil, false},
+		{"other api", "reader@example.com", "GET", "/v1/firewalls", nil, false},
+		{"concrete read", "reader@example.com", "GET", "/v1/secrets/{secretId}", nil, true},
+		{"brace notation", "reader@example.com", "GET", "/v1/secrets/{secretId}", nil, true},
+		{"brace notation denies write", "reader@example.com", "PATCH", "/v1/secrets/{secretId}", nil, false},
+		{"admin role", "admin@example.com", "POST", "/v1/users", nil, true},
+		{"disabled user", "disabled@example.com", "GET", "/v1/tags", nil, false},
+		{"user without roles", "norole@example.com", "GET", "/v1/tags", nil, false},
+		{"user id subject", "reader", "GET", "/v1/tags", nil, true},
+		{"tagged resource", "tagged@example.com", "GET", "/v1/compute/instances/{instanceId}", map[string]string{"instanceId": "42"}, true},
+		{"untagged resource", "tagged@example.com", "GET", "/v1/compute/instances/{instanceId}", map[string]string{"instanceId": "43"}, false},
+		{"tag scope not applied to lists", "tagged@example.com", "GET", "/v1/compute/instances", nil, true},
 	}
 	for _, tc := range cases {
-		if got := c.Allow(tc.subject, tc.method, tc.pattern); got != tc.want {
+		req := httptest.NewRequest("GET", "/", nil)
+		for k, v := range tc.params {
+			req.SetPathValue(k, v)
+		}
+		if got := c.Allow(tc.subject, req, tc.method, tc.pattern); got != tc.want {
 			t.Fatalf("%s: Allow(%q, %s %s) = %v, want %v",
 				tc.name, tc.subject, tc.method, tc.pattern, got, tc.want)
 		}
+	}
+}
+
+func TestResourceFor(t *testing.T) {
+	req := httptest.NewRequest("GET", "/v1/tags/1/assignments/instance/42", nil)
+	req.SetPathValue("resourceType", "instance")
+	req.SetPathValue("resourceId", "42")
+	res, ok := resourceFor("/v1/tags/{tagId}/assignments/{resourceType}/{resourceId}", req)
+	if !ok || res.kind != "instance" || res.id != "42" {
+		t.Fatalf("generic resource = %+v %v", res, ok)
+	}
+
+	req = httptest.NewRequest("GET", "/v1/firewalls/9/instances/42", nil)
+	req.SetPathValue("firewallId", "9")
+	req.SetPathValue("instanceId", "42")
+	res, ok = resourceFor("/v1/firewalls/{firewallId}/instances/{instanceId}", req)
+	if !ok || res.kind != "firewall" || res.id != "9" {
+		t.Fatalf("typed resource = %+v %v", res, ok)
+	}
+
+	if _, ok := resourceFor("/v1/tags", httptest.NewRequest("GET", "/v1/tags", nil)); ok {
+		t.Fatal("collection route should not have a resource")
 	}
 }

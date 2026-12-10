@@ -10,6 +10,7 @@ package rbac
 import (
 	_ "embed"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,8 +27,9 @@ import (
 var apiPermissionsJSON []byte
 
 const (
-	collUsers = "users"
-	collRoles = "roles"
+	collUsers       = "users"
+	collRoles       = "roles"
+	collAssignments = "tag_assignments"
 )
 
 // Permission is one entry of the public permission catalogue.
@@ -86,7 +88,7 @@ func New(st store.Store, owner string) *Checker {
 }
 
 // Allow reports whether subject may call method on the route pattern.
-func (c *Checker) Allow(subject, method, pattern string) bool {
+func (c *Checker) Allow(subject string, r *http.Request, method, pattern string) bool {
 	user, ok := c.user(subject)
 	if !ok {
 		// Before the IAM data is seeded there is only the configured owner.
@@ -100,6 +102,7 @@ func (c *Checker) Allow(subject, method, pattern string) bool {
 	}
 	api := permissionKey(pattern)
 	action := c.requiredAction(api, method)
+	resource, targeted := resourceFor(pattern, r)
 	for _, id := range intList(user["_roles"]) {
 		role, ok, err := c.store.Get(collRoles, strconv.FormatInt(id, 10))
 		if err != nil || !ok {
@@ -108,7 +111,7 @@ func (c *Checker) Allow(subject, method, pattern string) bool {
 		if admin, _ := role["admin"].(bool); admin {
 			return true
 		}
-		if roleGrants(role, api, action) {
+		if c.roleGrants(role, api, action, resource, targeted) {
 			return true
 		}
 	}
@@ -151,17 +154,93 @@ func (c *Checker) user(subject string) (store.Doc, bool) {
 	return nil, false
 }
 
-// roleGrants reports whether a role's permissions cover api+action. Tag-scoped
-// resources are stored but not applied; see the README.
-func roleGrants(role store.Doc, api, action string) bool {
+// roleGrants reports whether a role's permissions cover api+action. A grant
+// that is limited to tags requires the target resource to carry one of them;
+// list and create routes have no target, so their scope cannot be evaluated and
+// they are allowed (the API's list responses are not filtered).
+func (c *Checker) roleGrants(role store.Doc, api, action string, resource resourceRef, targeted bool) bool {
+	all, _ := role["accessAllResources"].(bool)
 	perms, _ := role["permissions"].([]any)
 	for _, p := range perms {
 		m, _ := p.(map[string]any)
 		if permissionKey(str(m["apiName"])) != api {
 			continue
 		}
+		granted := false
 		for _, a := range stringList(m["actions"]) {
 			if a == action {
+				granted = true
+			}
+		}
+		if !granted {
+			continue
+		}
+		if all {
+			return true
+		}
+		tags := intList(m["_tags"])
+		if len(tags) == 0 || !targeted {
+			return true
+		}
+		if c.taggedWith(resource, tags) {
+			return true
+		}
+	}
+	return false
+}
+
+// resourceRef identifies a taggable resource named by the route.
+type resourceRef struct {
+	kind string
+	id   string
+}
+
+// paramKinds maps route parameters to the tag assignment resource types.
+var paramKinds = map[string]string{
+	"instanceId":       "instance",
+	"imageId":          "image",
+	"objectStorageId":  "object-storage",
+	"privateNetworkId": "private-network",
+	"vipId":            "vip",
+	"firewallId":       "firewall",
+	"zoneName":         "dns-zone",
+}
+
+var taggableTypes = map[string]bool{
+	"instance": true, "image": true, "object-storage": true,
+	"private-network": true, "vip": true, "firewall": true, "dns-zone": true,
+}
+
+// resourceFor finds the resource an operation targets. Tag assignment routes
+// carry a generic resourceType/resourceId pair instead of a typed id.
+func resourceFor(pattern string, r *http.Request) (resourceRef, bool) {
+	for _, m := range braceParam.FindAllStringSubmatch(pattern, -1) {
+		if kind, ok := paramKinds[m[1]]; ok {
+			if id := r.PathValue(m[1]); id != "" {
+				return resourceRef{kind: kind, id: id}, true
+			}
+		}
+	}
+	if kind := r.PathValue("resourceType"); taggableTypes[kind] {
+		if id := r.PathValue("resourceId"); id != "" {
+			return resourceRef{kind: kind, id: id}, true
+		}
+	}
+	return resourceRef{}, false
+}
+
+func (c *Checker) taggedWith(resource resourceRef, tagIDs []int64) bool {
+	docs, err := c.store.List(collAssignments)
+	if err != nil {
+		return false
+	}
+	for _, d := range docs {
+		if str(d["resourceType"]) != resource.kind || str(d["resourceId"]) != resource.id {
+			continue
+		}
+		id := asInt(d["tagId"])
+		for _, want := range tagIDs {
+			if id == want {
 				return true
 			}
 		}
@@ -181,6 +260,16 @@ func intList(v any) []int64 {
 		}
 	}
 	return out
+}
+
+func asInt(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	}
+	return 0
 }
 
 func stringList(v any) []string {

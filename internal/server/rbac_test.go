@@ -9,10 +9,13 @@ import (
 	"testing"
 
 	"github.com/stefansaftic/contalocal/internal/auth"
+	"github.com/stefansaftic/contalocal/internal/catalog"
 	"github.com/stefansaftic/contalocal/internal/config"
+	"github.com/stefansaftic/contalocal/internal/runtime"
 	"github.com/stefansaftic/contalocal/internal/server"
 	"github.com/stefansaftic/contalocal/internal/services/domains"
 	"github.com/stefansaftic/contalocal/internal/services/iam"
+	"github.com/stefansaftic/contalocal/internal/services/instances"
 	"github.com/stefansaftic/contalocal/internal/services/secrets"
 	"github.com/stefansaftic/contalocal/internal/services/tags"
 	"github.com/stefansaftic/contalocal/internal/store"
@@ -216,5 +219,67 @@ func TestRBACDomainDeleteDispatcher(t *testing.T) {
 	}
 	if code, _ := reader.do("DELETE", "/v1/domains/example.com/transfer-out", ""); code != 403 {
 		t.Fatalf("transfer-out should need its own permission: %d", code)
+	}
+}
+
+func TestRBACTagScope(t *testing.T) {
+	cfg := config.Config{
+		TenantID: "DE", CustomerID: "1", APIUser: "owner@example.com", APIPassword: "pw",
+		ClientID: "cid", ClientSecret: "csecret", StrictAuth: true,
+	}
+	st := store.NewMemory()
+	h, err := server.New(cfg, st, []server.Service{
+		iam.NewUsers(), iam.NewRoles(), iam.NewAccounts(), tags.New(),
+		instances.New(runtime.Noop{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	c := &client{t: t, ts: ts}
+	c.token = strictToken(t, ts.URL, cfg.APIUser, cfg.APIPassword, cfg.ClientID, cfg.ClientSecret)
+
+	for _, id := range []int64{42, 43} {
+		if err := st.Put(catalog.CollInstances, fmt.Sprint(id), store.Doc{
+			"instanceId": id, "status": "running", "name": "vmd" + fmt.Sprint(id),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, out := c.do("POST", "/v1/tags", `{"name":"allowed"}`)
+	if code != 201 {
+		t.Fatalf("create tag: %d %v", code, out)
+	}
+	tagID := fmtID(first(out)["tagId"])
+	if code, out := c.do("POST", "/v1/tags/"+tagID+"/assignments/instance/42", ""); code != 201 {
+		t.Fatalf("assign tag: %d %v", code, out)
+	}
+
+	code, out = c.do("POST", "/v1/roles", fmt.Sprintf(`{
+		"name":"Tagged reader","admin":false,"accessAllResources":false,
+		"permissions":[
+			{"apiName":"/v1/compute/instances/:instanceId","actions":["READ"],"resources":[%s]},
+			{"apiName":"/v1/compute/instances","actions":["READ"],"resources":[%s]}
+		]}`, tagID, tagID))
+	if code != 201 {
+		t.Fatalf("create role: %d %v", code, out)
+	}
+	roleID := fmtID(first(out)["roleId"])
+	if code, out := c.do("POST", "/v1/users", fmt.Sprintf(
+		`{"firstName":"T","lastName":"R","email":"tagged@example.com","enabled":true,"totp":false,"locale":"en","roles":[%s]}`, roleID)); code != 201 {
+		t.Fatalf("create user: %d %v", code, out)
+	}
+	reader := switchTo(t, c, "tagged@example.com")
+
+	if code, out := reader.do("GET", "/v1/compute/instances/42", ""); code != 200 {
+		t.Fatalf("tagged instance: %d %v", code, out)
+	}
+	if code, _ := reader.do("GET", "/v1/compute/instances/43", ""); code != 403 {
+		t.Fatalf("untagged instance should be forbidden: %d", code)
+	}
+	if code, _ := reader.do("GET", "/v1/compute/instances", ""); code != 200 {
+		t.Fatalf("list should be allowed (not filtered): %d", code)
 	}
 }

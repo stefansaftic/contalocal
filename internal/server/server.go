@@ -59,7 +59,7 @@ type Router struct {
 // Authorizer decides whether a token subject may call an operation. It is nil
 // unless role enforcement is enabled (CONTA_LOCAL_STRICT_AUTH=true).
 type Authorizer interface {
-	Allow(subject, method, pattern string) bool
+	Allow(subject string, r *http.Request, method, pattern string) bool
 }
 
 // Handle registers an authenticated route, e.g. Handle("GET", "/v1/tags/{tagId}", h).
@@ -78,7 +78,7 @@ func (r *Router) authorizeFunc(method string, pattern func(*http.Request) string
 	}
 	return func(w http.ResponseWriter, req *http.Request) {
 		subject, _ := r.auth.Subject(req)
-		if !r.authz.Allow(subject, method, pattern(req)) {
+		if !r.authz.Allow(subject, req, method, pattern(req)) {
 			httpx.Error(w, http.StatusForbidden, "Forbidden resource")
 			return
 		}
