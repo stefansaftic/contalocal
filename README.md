@@ -21,7 +21,7 @@ An **unofficial, Apache-2.0** local emulator of the [Contabo API](https://api.co
 - **Real security.** Assigned firewall rules are enforced inside the guest with stateful `iptables`/`ip6tables`, re-applied on every change and at boot.
 - **Clients stay unchanged.** `cntb`, the Terraform provider, `aws`/`rclone`, and plain HTTP all work; compatibility is verified, not assumed.
 - **One binary.** API, web console, edge proxy and authoritative DNS server; the S3 data plane is the optional s3gw profile.
-- **Reproducible labs.** [`labs/`](labs/) contains complete OpenTofu environments (Coolify + PostgreSQL) that run here unchanged.
+- **Reproducible labs.** [`labs/`](labs/) contains complete OpenTofu environments (a single VPS, and Coolify + PostgreSQL) that run here unchanged.
 
 **Not a sandbox.** ContaLocal accepts any OAuth credentials by default, guests share the host kernel, and the systemd runtime is a privileged container with Docker inside. Treat it as local developer infrastructure: do not expose it to the internet. See [SECURITY.md](SECURITY.md).
 
@@ -434,6 +434,8 @@ emulator the way they would run on the real provider. They are plain
 configurations with no committed provider binaries, lock files or state, so
 `tofu init` works on any OS and CPU architecture.
 
+- [`labs/single-vps`](labs/single-vps/) - one guest on the default container
+  runtime: nginx from cloud-init plus an enforced firewall. Start here.
 - [`labs/coolify`](labs/coolify/) - Coolify + Traefik on one systemd guest,
   PostgreSQL on another, joined by an enforced private network and firewall.
 

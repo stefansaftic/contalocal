@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars (gitignored) and adjust. The defaults already match
+# a local emulator started with plain `make run` (container guest runtime).
+
+# api_url            = "http://127.0.0.1:4580"
+# oauth2_token_url   = "http://127.0.0.1:4580/auth/realms/contalocal/protocol/openid-connect/token"
+# oauth2_user        = "owner@example.com"
+# oauth2_pass        = "lab"
+# region             = "EU"
+# product_id         = "V153"
+# image_id           = "d64d5c6c-9dda-4e38-8174-0ee282474d8a" # Ubuntu 24.04
+# root_password      = "Single-Vps1!!"
+# edge_port          = 8080
