@@ -700,8 +700,13 @@ func TestUsersAndRoles(t *testing.T) {
 	if _, out = c.do("GET", "/v1/users/client", ""); first(out)["clientId"] != "cid" {
 		t.Fatalf("client: %v", out)
 	}
-	if code, _ := c.do("PUT", "/v1/users/client/secret", ""); code != 501 {
-		t.Fatalf("rotate secret: %d", code)
+	if code, out := c.do("PUT", "/v1/users/client/secret", ""); code != 200 || first(out)["secret"] == "" {
+		t.Fatalf("rotate secret: %d %v", code, out)
+	} else if first(out)["secret"] == "csecret" {
+		t.Fatalf("rotate secret did not change")
+	}
+	if _, out := c.do("GET", "/v1/users/client", ""); first(out)["secret"] == "csecret" {
+		t.Fatalf("client secret not updated: %v", out)
 	}
 	if code, out := c.do("POST", "/v1/users/sso-token", ""); code != 200 || first(out)["ssoToken"] == "" {
 		t.Fatalf("sso: %d %v", code, out)

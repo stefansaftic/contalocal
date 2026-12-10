@@ -287,13 +287,21 @@ func (s *Users) noopAction(w http.ResponseWriter, r *http.Request) {
 func (s *Users) client(w http.ResponseWriter, r *http.Request) {
 	httpx.Single(w, 200, map[string]any{
 		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
-		"id": "00000000-0000-4000-8000-0000000000bb", "clientId": s.d.Cfg.ClientID, "secret": s.d.Cfg.ClientSecret,
+		"id": "00000000-0000-4000-8000-0000000000bb", "clientId": s.d.Cfg.ClientID, "secret": s.d.Auth.Secret(),
 	}, "/v1/users/client")
 }
 
-// rotateSecret is not supported: the token endpoint is configured from the environment.
+// rotateSecret generates a new client secret, persists it, and returns it.
+// The signing key is unaffected, so existing tokens stay valid.
 func (s *Users) rotateSecret(w http.ResponseWriter, r *http.Request) {
-	httpx.Error(w, 501, "rotating the client secret is not emulated; set CONTA_LOCAL_CLIENT_SECRET instead")
+	secret, err := s.d.Auth.Rotate(s.d.Store)
+	if err != nil {
+		httpx.Error(w, 500, err.Error())
+		return
+	}
+	httpx.Single(w, 200, map[string]any{
+		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID, "secret": secret,
+	}, "/v1/users/client/secret")
 }
 
 func (s *Users) ssoToken(w http.ResponseWriter, r *http.Request) {

@@ -20,6 +20,7 @@ type Deps struct {
 	Cfg   config.Config
 	Store store.Store
 	Now   func() time.Time
+	Auth  *auth.Auth
 }
 
 // Service is one independently enabled API area (e.g. "tags").
@@ -59,6 +60,17 @@ func (r *Router) Handle(method, pattern string, h http.HandlerFunc) {
 	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(h))
 }
 
+// HandleRaw registers an authenticated route without adding it to coverage.
+// It exists for dispatchers that serve more than one real operation.
+func (r *Router) HandleRaw(method, pattern string, h http.HandlerFunc) {
+	r.mux.HandleFunc(method+" "+pattern, r.auth.Require(h))
+}
+
+// Record adds a coverage entry without registering a mux pattern.
+func (r *Router) Record(method, pattern string) {
+	*r.ops = append(*r.ops, Op{Service: r.service, Method: method, Pattern: pattern})
+}
+
 // HandleOpen registers an unauthenticated admin route (not part of the emulated API).
 func (r *Router) HandleOpen(method, pattern string, h http.HandlerFunc) {
 	r.mux.HandleFunc(method+" "+pattern, h)
@@ -73,7 +85,8 @@ func New(cfg config.Config, st store.Store, all []Service) (http.Handler, error)
 	}
 	mux := http.NewServeMux()
 	a := auth.New(cfg)
-	d := Deps{Cfg: cfg, Store: st, Now: time.Now}
+	a.Restore(st)
+	d := Deps{Cfg: cfg, Store: st, Now: time.Now, Auth: a}
 	var ops []Op
 	var enabled []string
 	var resetters []Resetter

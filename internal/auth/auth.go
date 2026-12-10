@@ -3,16 +3,19 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/stefansaftic/contalocal/internal/config"
 	"github.com/stefansaftic/contalocal/internal/httpx"
+	"github.com/stefansaftic/contalocal/internal/store"
 )
 
 const (
@@ -29,11 +32,99 @@ var uuidRe = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 type Auth struct {
 	cfg config.Config
 	key []byte
+
+	mu     sync.RWMutex
+	secret string
 }
 
 func New(cfg config.Config) *Auth {
 	k := sha256.Sum256([]byte("contalocal-token-key\x00" + cfg.ClientID + "\x00" + cfg.ClientSecret + "\x00" + cfg.APIPassword))
-	return &Auth{cfg: cfg, key: k[:]}
+	return &Auth{cfg: cfg, key: k[:], secret: cfg.ClientSecret}
+}
+
+const (
+	secretColl = "settings"
+	secretKey  = "client-secret"
+)
+
+// Restore loads a rotated client secret from the store, if one was persisted.
+// Tokens keep working across restarts because the signing key is derived from
+// the configured credentials, not from the rotated secret.
+func (a *Auth) Restore(st store.Store) {
+	if d, ok, _ := st.Get(secretColl, secretKey); ok {
+		if s, _ := d["secret"].(string); s != "" {
+			a.mu.Lock()
+			a.secret = s
+			a.mu.Unlock()
+		}
+	}
+}
+
+// Secret returns the client secret currently in use.
+func (a *Auth) Secret() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.secret
+}
+
+// Rotate generates, persists and returns a new client secret.
+func (a *Auth) Rotate(st store.Store) (string, error) {
+	s := newUUID()
+	if err := st.Put(secretColl, secretKey, store.Doc{"secret": s}); err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.secret = s
+	a.mu.Unlock()
+	return s, nil
+}
+
+// Issue mints an access and refresh token for user, for switchAccount.
+func (a *Auth) Issue(user string) (access, refresh string) {
+	return a.sign(user, tokenTTL), a.sign(user, time.Hour)
+}
+
+// Subject returns the preferred_username (falling back to sub) of a valid
+// bearer token, so services can attribute audit entries to the caller.
+func (a *Auth) Subject(r *http.Request) (string, bool) {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return "", false
+	}
+	claims, ok := a.verify(tok)
+	if !ok {
+		return "", false
+	}
+	for _, k := range []string{"preferred_username", "sub"} {
+		if s, ok := claims[k].(string); ok && s != "" {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+func newUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmtUUID(b)
+}
+
+func fmtUUID(b []byte) string {
+	const hex = "0123456789abcdef"
+	dst := make([]byte, 36)
+	p := 0
+	for i, c := range b {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			dst[p] = '-'
+			p++
+		}
+		dst[p] = hex[c>>4]
+		dst[p+1] = hex[c&0x0f]
+		p += 2
+	}
+	return string(dst)
 }
 
 // TokenHandler implements the password, refresh_token and client_credentials grants.
@@ -51,7 +142,7 @@ func (a *Auth) TokenHandler(w http.ResponseWriter, r *http.Request) {
 	case "password":
 		if a.cfg.StrictAuth &&
 			(r.PostForm.Get("client_id") != a.cfg.ClientID ||
-				r.PostForm.Get("client_secret") != a.cfg.ClientSecret ||
+				r.PostForm.Get("client_secret") != a.Secret() ||
 				r.PostForm.Get("username") != a.cfg.APIUser ||
 				r.PostForm.Get("password") != a.cfg.APIPassword) {
 			invalid(w)
@@ -63,7 +154,7 @@ func (a *Auth) TokenHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "client_credentials":
-		if a.cfg.StrictAuth && (r.PostForm.Get("client_id") != a.cfg.ClientID || r.PostForm.Get("client_secret") != a.cfg.ClientSecret) {
+		if a.cfg.StrictAuth && (r.PostForm.Get("client_id") != a.cfg.ClientID || r.PostForm.Get("client_secret") != a.Secret()) {
 			invalid(w)
 			return
 		}
@@ -77,11 +168,12 @@ func (a *Auth) TokenHandler(w http.ResponseWriter, r *http.Request) {
 	if user == "" {
 		user = a.cfg.APIUser
 	}
+	access, refresh := a.Issue(user)
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"access_token":       a.sign(user, tokenTTL),
+		"access_token":       access,
 		"expires_in":         int(tokenTTL.Seconds()),
 		"refresh_expires_in": 3600,
-		"refresh_token":      a.sign(user, time.Hour),
+		"refresh_token":      refresh,
 		"token_type":         "Bearer",
 		"not-before-policy":  0,
 		"scope":              "profile email",
