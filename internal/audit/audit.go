@@ -51,6 +51,8 @@ var kinds = []struct {
 	{"dns-zones", "/v1/dns/zones/audits", []string{"zoneName"}},
 	{"dns-records", "/v1/dns/records/audits", []string{"zoneName", "recordId"}},
 	{"object-storages", "/v1/object-storages/audits", []string{"objectStorageId"}},
+	{"domains", "/v1/domains/audits", []string{"domain"}},
+	{"handles", "/v1/domains/handles/audits", []string{"handleId"}},
 }
 
 type Service struct {
@@ -184,6 +186,30 @@ func classify(m string, s []string) (event, bool) {
 			return event{kind: "object-storages", action: "UPDATED", ids: id(1),
 				change: map[string]any{"operation": "cancel"}}, true
 		}
+	case "domains":
+		dom := func(i int) map[string]string { return map[string]string{"domain": strings.ToLower(s[i])} }
+		switch {
+		case n == 1 && m == http.MethodPost:
+			return event{kind: "domains", action: "CREATED", bodyField: "domain"}, true
+		case n == 2 && m == http.MethodPatch:
+			return event{kind: "domains", action: "UPDATED", ids: dom(1)}, true
+		case n == 3 && m == http.MethodPost &&
+			(s[2] == "cancel" || s[2] == "generate-auth-code" || s[2] == "revoke-cancellation" || s[2] == "transfer-out"):
+			return event{kind: "domains", action: "UPDATED", ids: dom(1),
+				change: map[string]any{"operation": s[2]}}, true
+		case n == 3 && m == http.MethodDelete && s[2] == "transfer-out":
+			return event{kind: "domains", action: "UPDATED", ids: dom(1),
+				change: map[string]any{"operation": "revoke-transfer-out"}}, true
+		case n == 2 && s[1] == "handles" && m == http.MethodPost:
+			return event{kind: "handles", action: "CREATED", bodyField: "handleId"}, true
+		case n == 3 && s[1] == "handles" && m == http.MethodPut:
+			return event{kind: "handles", action: "UPDATED", ids: map[string]string{"handleId": s[2]}}, true
+		case n == 3 && s[1] == "handles" && m == http.MethodDelete:
+			return event{kind: "handles", action: "DELETED", ids: map[string]string{"handleId": s[2]}}, true
+		case n == 4 && s[1] == "handles" && s[3] == "default" && m == http.MethodPatch:
+			return event{kind: "handles", action: "UPDATED", ids: map[string]string{"handleId": s[2]},
+				change: map[string]any{"operation": "set-default"}}, true
+		}
 	}
 	return event{}, false
 }
@@ -224,6 +250,71 @@ func toID(v string) any {
 	return v
 }
 
+// ---- previous state ----
+
+// prevRef maps an audit kind to the collection and id fields of its document,
+// so the stored resource can be snapshotted before a change.
+type prevRef struct {
+	coll  string
+	parts []string
+	lower bool
+}
+
+var prevRefs = map[string]prevRef{
+	"tags":             {"tags", []string{"tagId"}, false},
+	"secrets":          {"secrets", []string{"secretId"}, false},
+	"private-networks": {"private_networks", []string{"privateNetworkId"}, false},
+	"vips":             {"vips", []string{"vipId"}, false},
+	"users":            {"users", []string{"userId"}, false},
+	"roles":            {"roles", []string{"roleId"}, false},
+	"firewalls":        {"firewalls", []string{"firewallId"}, false},
+	"instances":        {"instances", []string{"instanceId"}, false},
+	"images":           {"images", []string{"imageId"}, false},
+	"snapshots":        {"snapshots", []string{"instanceId", "snapshotId"}, false},
+	"dns-zones":        {"dns-zones", []string{"zoneName"}, false},
+	"dns-records":      {"dns-records", []string{"recordId"}, false},
+	"object-storages":  {"object-storages", []string{"objectStorageId"}, false},
+	"domains":          {"domains", []string{"domain"}, true},
+	"handles":          {"handles", []string{"handleId"}, false},
+}
+
+// snapshot returns the stored resource as it was before the request, or nil.
+func (s *Service) snapshot(ev event) store.Doc {
+	ref, ok := prevRefs[ev.kind]
+	if !ok || ev.action == "CREATED" || len(ev.ids) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(ref.parts))
+	for _, f := range ref.parts {
+		v := ev.ids[f]
+		if v == "" {
+			return nil
+		}
+		if ref.lower {
+			v = strings.ToLower(v)
+		}
+		parts = append(parts, v)
+	}
+	d, ok, err := s.d.Store.Get(ref.coll, strings.Join(parts, "/"))
+	if err != nil || !ok {
+		return nil
+	}
+	return cloneDoc(httpx.Public(d))
+}
+
+// cloneDoc deep-copies a document so redaction cannot mutate stored nested maps.
+func cloneDoc(d store.Doc) store.Doc {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return d
+	}
+	var out store.Doc
+	if json.Unmarshal(raw, &out) != nil {
+		return d
+	}
+	return out
+}
+
 // ---- recording ----
 
 type recorder struct {
@@ -258,10 +349,11 @@ func (s *Service) Wrap(next http.Handler) http.Handler {
 			reqBody, _ = io.ReadAll(io.LimitReader(r.Body, 1<<20))
 			r.Body = io.NopCloser(bytes.NewReader(reqBody))
 		}
+		prev := s.snapshot(ev)
 		rec := &recorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rec, r)
 		if rec.status >= 200 && rec.status < 300 {
-			s.record(r, ev, reqBody, rec.body.Bytes())
+			s.record(r, ev, reqBody, rec.body.Bytes(), prev)
 		}
 	})
 }
@@ -286,7 +378,7 @@ func scrub(v any) any {
 	return v
 }
 
-func (s *Service) record(r *http.Request, ev event, reqBody, resp []byte) {
+func (s *Service) record(r *http.Request, ev event, reqBody, resp []byte, prev store.Doc) {
 	ids := map[string]any{}
 	for k, v := range ev.ids {
 		ids[k] = toID(v)
@@ -331,9 +423,26 @@ func (s *Service) record(r *http.Request, ev event, reqBody, resp []byte) {
 	if len(next) > 0 && action != "DELETED" {
 		changes["new"] = next
 	}
+	if prev != nil && action != "CREATED" {
+		changes["prev"] = scrub(prev)
+	}
 	trace := r.Header.Get("x-trace-id")
 	if trace == "" {
 		trace = newUUID()
+	}
+
+	changedBy, username := ownerID, s.d.Cfg.APIUser
+	if s.d.Auth != nil {
+		if sub, ok := s.d.Auth.Subject(r); ok {
+			if users, err := s.d.Store.List("users"); err == nil {
+				for _, u := range users {
+					if strings.EqualFold(fmt.Sprint(u["email"]), sub) || fmt.Sprint(u["userId"]) == sub {
+						changedBy, username = fmt.Sprint(u["userId"]), fmt.Sprint(u["email"])
+						break
+					}
+				}
+			}
+		}
 	}
 
 	s.mu.Lock()
@@ -345,7 +454,7 @@ func (s *Service) record(r *http.Request, ev event, reqBody, resp []byte) {
 	doc := store.Doc{
 		"_kind": ev.kind, "id": n, "action": action, "timestamp": s.d.Now().UTC().Format(timeFmt),
 		"tenantId": s.d.Cfg.TenantID, "customerId": s.d.Cfg.CustomerID,
-		"changedBy": ownerID, "username": s.d.Cfg.APIUser,
+		"changedBy": changedBy, "username": username,
 		"requestId": r.Header.Get("x-request-id"), "traceId": trace, "changes": changes,
 	}
 	for k, v := range ids {
