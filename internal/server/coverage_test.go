@@ -73,3 +73,67 @@ func TestCoverageMatchesReadme(t *testing.T) {
 		seen[k] = true
 	}
 }
+
+// TestCoverageCoversBundledSpec pins the route shapes of the OpenAPI spec
+// bundled with cntb 1.7. Adding a route to the fixture is how a spec update is
+// acknowledged; removing an implemented route fails here even if the README
+// count happens to stay the same.
+func TestCoverageCoversBundledSpec(t *testing.T) {
+	raw, err := os.ReadFile("spec_routes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Source   string     `json:"source"`
+		Captured string     `json:"captured"`
+		Routes   [][]string `json:"routes"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Routes) == 0 || spec.Source == "" || spec.Captured == "" {
+		t.Fatalf("spec fixture is incomplete: %d routes", len(spec.Routes))
+	}
+	have := map[string]bool{}
+	for _, op := range coverageOps(t) {
+		have[op.Method+" "+shape(op.Pattern)] = true
+	}
+	var missing []string
+	for _, route := range spec.Routes {
+		if len(route) != 2 {
+			t.Fatalf("bad fixture entry: %v", route)
+		}
+		if !have[route[0]+" "+route[1]] {
+			missing = append(missing, route[0]+" "+route[1])
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("%d spec route(s) have no implementation: %v", len(missing), missing)
+	}
+}
+
+var paramRe = regexp.MustCompile(`\{[^}]+\}`)
+
+func shape(pattern string) string { return paramRe.ReplaceAllString(pattern, "{}") }
+
+func coverageOps(t *testing.T) []server.Op {
+	t.Helper()
+	h, err := server.New(config.Config{}, store.NewMemory(), registry.Services(runtime.Noop{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	resp, err := http.Get(ts.URL + "/_contalocal/coverage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var cov struct {
+		Implemented []server.Op `json:"implemented"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&cov); err != nil {
+		t.Fatal(err)
+	}
+	return cov.Implemented
+}
