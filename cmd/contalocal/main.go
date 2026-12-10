@@ -14,25 +14,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/stefansaftic/contalocal/internal/admin"
-	"github.com/stefansaftic/contalocal/internal/audit"
 	"github.com/stefansaftic/contalocal/internal/config"
 	"github.com/stefansaftic/contalocal/internal/edge"
+	"github.com/stefansaftic/contalocal/internal/registry"
 	"github.com/stefansaftic/contalocal/internal/runtime"
 	"github.com/stefansaftic/contalocal/internal/runtime/docker"
 	"github.com/stefansaftic/contalocal/internal/server"
-	"github.com/stefansaftic/contalocal/internal/services/datacenters"
 	"github.com/stefansaftic/contalocal/internal/services/dns"
-	"github.com/stefansaftic/contalocal/internal/services/domains"
-	"github.com/stefansaftic/contalocal/internal/services/firewalls"
-	"github.com/stefansaftic/contalocal/internal/services/iam"
-	"github.com/stefansaftic/contalocal/internal/services/images"
-	"github.com/stefansaftic/contalocal/internal/services/instances"
-	"github.com/stefansaftic/contalocal/internal/services/networks"
-	"github.com/stefansaftic/contalocal/internal/services/objectstorage"
-	"github.com/stefansaftic/contalocal/internal/services/secrets"
-	"github.com/stefansaftic/contalocal/internal/services/tags"
-	"github.com/stefansaftic/contalocal/internal/services/vips"
 	"github.com/stefansaftic/contalocal/internal/store"
 )
 
@@ -61,13 +49,7 @@ func main() {
 	log.Printf("instance runtime: %s", drv.Name())
 	cfg.Runtime = drv.Name() // resolved runtime, reported by /_contalocal/health
 
-	inst := instances.New(drv)
-	h, err := server.New(cfg, st, []server.Service{
-		tags.New(), secrets.New(), images.New(), inst,
-		instances.NewSnapshots(inst), networks.New(drv), vips.New(), firewalls.New(drv), admin.New(),
-		iam.NewUsers(), iam.NewRoles(), iam.NewAccounts(), audit.New(), datacenters.New(), dns.New(),
-		objectstorage.New(), domains.New(),
-	})
+	h, err := server.New(cfg, st, registry.Services(drv))
 	if err != nil {
 		log.Fatal(err)
 	}
