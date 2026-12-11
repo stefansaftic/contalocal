@@ -60,9 +60,9 @@ func Single(w http.ResponseWriter, status int, data any, self string) {
 
 // List sorts, paginates and writes the list envelope. items must be JSON objects.
 //
-// The real API caps size at 100 (silently), accepts size=0 (with a null
-// totalPages), reports 0 pages for an empty result, and always includes all
-// link keys, using "" when a link does not apply.
+// The real API caps size at 100, treats size=0 as the default page size of 10,
+// reports 0 pages for an empty result, and always includes all link keys,
+// using "" when a link does not apply.
 func List(w http.ResponseWriter, r *http.Request, items []map[string]any) {
 	q := r.URL.Query()
 	size := 10
@@ -76,6 +76,9 @@ func List(w http.ResponseWriter, r *http.Request, items []map[string]any) {
 			return
 		}
 		size = n
+		if size == 0 {
+			size = 10
+		}
 	}
 	if size < 0 {
 		ErrorMessages(w, http.StatusBadRequest, []string{"size must not be less than 0"})

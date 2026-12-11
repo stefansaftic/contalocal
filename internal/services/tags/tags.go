@@ -4,6 +4,7 @@ package tags
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -50,17 +51,47 @@ type body struct {
 	Description *string `json:"description"`
 }
 
-func (b body) validate(requireName bool) string {
-	if b.Name == nil && requireName {
-		return "name should not be empty"
+var colorRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}){1,2}$`)
+
+func (b body) validate(requireName bool) []string {
+	var out []string
+	if b.Name == nil {
+		if requireName {
+			out = append(out,
+				"name must be shorter than or equal to 255 characters",
+				"name must be longer than or equal to 1 characters",
+				"name must be a string",
+			)
+		}
+	} else {
+		name := *b.Name
+		if len(name) > 255 {
+			out = append(out, "name must be shorter than or equal to 255 characters")
+		}
+		if len(name) < 1 {
+			out = append(out, "name must be longer than or equal to 1 characters")
+		}
 	}
-	if b.Name != nil && (len(*b.Name) < 1 || len(*b.Name) > 255) {
-		return "name must be between 1 and 255 characters"
+	if b.Color != nil && !colorRe.MatchString(*b.Color) {
+		out = append(out, "color must match ^#(?:[0-9a-fA-F]{3}){1,2}$ regular expression")
 	}
-	if b.Color != nil && (len(*b.Color) < 4 || len(*b.Color) > 7) {
-		return "color must be between 4 and 7 characters"
+	return out
+}
+
+// nameTaken reports whether another tag already uses name. Tag names are
+// unique and case-sensitive, like the live API.
+func (s *Service) nameTaken(name string, except int64) bool {
+	docs, _ := s.d.Store.List(collTags)
+	for _, d := range docs {
+		if fmt.Sprint(d["name"]) != name {
+			continue
+		}
+		if id, ok := d["tagId"].(float64); ok && int64(id) == except {
+			continue
+		}
+		return true
 	}
-	return ""
+	return false
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
@@ -87,8 +118,12 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(true); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(true); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
+		return
+	}
+	if s.nameTaken(*b.Name, 0) {
+		httpx.Error(w, 409, "Entry Tag is not unique by name = "+*b.Name)
 		return
 	}
 	id, err := s.d.Store.NextID(collTags)
@@ -132,8 +167,12 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(false); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(false); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
+		return
+	}
+	if b.Name != nil && s.nameTaken(*b.Name, id) {
+		httpx.Error(w, 409, "Entry Tag is not unique by name = "+*b.Name)
 		return
 	}
 	if b.Name != nil {

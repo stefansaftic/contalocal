@@ -2,10 +2,10 @@
 package secrets
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/stefansaftic/contalocal/internal/httpx"
 	"github.com/stefansaftic/contalocal/internal/server"
@@ -79,16 +79,20 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "name, value and type are required")
 		return
 	}
-	if m := validName(*b.Name); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := nameMessages(*b.Name); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
 		return
 	}
 	if *b.Type != "password" && *b.Type != "ssh" {
-		httpx.Error(w, 400, "type must be one of: password, ssh")
+		httpx.ErrorMessages(w, 400, []string{"type must be one of the following values: password, ssh"})
 		return
 	}
-	if m := validValue(*b.Type, *b.Value); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := valueMessages(*b.Value); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
+		return
+	}
+	if s.nameTaken(*b.Name, 0) {
+		httpx.Error(w, 409, "Entry Secret is not unique by name = "+*b.Name)
 		return
 	}
 	id, err := s.d.Store.NextID(coll)
@@ -135,15 +139,19 @@ func (s *Service) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if b.Name != nil {
-		if m := validName(*b.Name); m != "" {
-			httpx.Error(w, 400, m)
+		if msgs := nameMessages(*b.Name); len(msgs) > 0 {
+			httpx.ErrorMessages(w, 400, msgs)
+			return
+		}
+		if s.nameTaken(*b.Name, id) {
+			httpx.Error(w, 409, "Entry Secret is not unique by name = "+*b.Name)
 			return
 		}
 		doc["name"] = *b.Name
 	}
 	if b.Value != nil {
-		if m := validValue(doc["type"].(string), *b.Value); m != "" {
-			httpx.Error(w, 400, m)
+		if msgs := valueMessages(*b.Value); len(msgs) > 0 {
+			httpx.ErrorMessages(w, 400, msgs)
 			return
 		}
 		doc["value"] = *b.Value
@@ -188,41 +196,40 @@ func (s *Service) find(w http.ResponseWriter, r *http.Request) (int64, store.Doc
 	return id, doc, true
 }
 
-func validName(n string) string {
-	if len(n) < 1 || len(n) > 255 {
-		return "name must be between 1 and 255 characters"
+func nameMessages(n string) []string {
+	var out []string
+	if len(n) > 255 {
+		out = append(out, "name must be shorter than or equal to 255 characters")
 	}
-	return ""
+	if len(n) < 1 {
+		out = append(out, "name must be longer than or equal to 1 characters")
+	}
+	return out
 }
 
-func validValue(typ, v string) string {
+// valueMessages mirrors the live rule: passwords and SSH keys only need at
+// least 8 characters; there is no character-class requirement.
+func valueMessages(v string) []string {
 	if len(v) < 8 {
-		return "value must be at least 8 characters"
+		return []string{"value must be longer than or equal to 8 characters"}
 	}
-	if typ == "password" && !strongPassword(v) {
-		return "password must contain upper and lower case characters, and either one digit with two special characters (!@#$^&*?_~) or three digits with one special character"
-	}
-	return ""
+	return nil
 }
 
-// strongPassword mirrors the documented rule: upper+lower, and (>=1 digit and
-// >=2 specials) or (>=3 digits and >=1 special), specials from !@#$^&*?_~.
-func strongPassword(p string) bool {
-	var upper, lower bool
-	digits, specials := 0, 0
-	for _, c := range p {
-		switch {
-		case unicode.IsUpper(c):
-			upper = true
-		case unicode.IsLower(c):
-			lower = true
-		case unicode.IsDigit(c):
-			digits++
-		case strings.ContainsRune("!@#$^&*?_~", c):
-			specials++
+// nameTaken reports whether another secret already uses name. Names are
+// unique and case-sensitive, like the live API.
+func (s *Service) nameTaken(name string, except int64) bool {
+	docs, _ := s.d.Store.List(coll)
+	for _, d := range docs {
+		if fmt.Sprint(d["name"]) != name {
+			continue
 		}
+		if id, ok := d["secretId"].(float64); ok && int64(id) == except {
+			continue
+		}
+		return true
 	}
-	return upper && lower && ((digits >= 1 && specials >= 2) || (digits >= 3 && specials >= 1))
+	return false
 }
 
 func key(id int64) string { return strconv.FormatInt(id, 10) }

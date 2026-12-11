@@ -74,8 +74,8 @@ func TestParityListEnvelope(t *testing.T) {
 
 	_, out = c.do("GET", "/v1/tags?size=0", "")
 	pg = out["_pagination"].(map[string]any)
-	if pg["size"] != float64(0) || pg["totalPages"] != nil {
-		t.Fatalf("size=0 pagination: %v", pg)
+	if pg["size"] != float64(10) || pg["totalPages"] == nil {
+		t.Fatalf("size=0 should use the default page size: %v", pg)
 	}
 
 	for _, tc := range []struct {

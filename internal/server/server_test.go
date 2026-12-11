@@ -99,6 +99,9 @@ func TestTagsLifecycle(t *testing.T) {
 		t.Fatalf("missing name: %d", code)
 	}
 	_, _ = c.do("POST", "/v1/tags", `{"name":"db","color":"#000"}`)
+	if code, _ := c.do("POST", "/v1/tags", `{"name":"web","color":"#fff"}`); code != 409 {
+		t.Fatalf("duplicate tag name should be 409: %d", code)
+	}
 
 	code, out = c.do("GET", "/v1/tags?size=1&orderBy=name:DESC", "")
 	data := out["data"].([]any)
@@ -118,6 +121,9 @@ func TestTagsLifecycle(t *testing.T) {
 	_, out = c.do("GET", "/v1/tags/1", "")
 	if out["data"].([]any)[0].(map[string]any)["name"] != "web2" {
 		t.Fatalf("patch not applied: %v", out)
+	}
+	if code, _ = c.do("PATCH", "/v1/tags/1", `{"name":"db"}`); code != 409 {
+		t.Fatalf("rename to an existing tag name should be 409: %d", code)
 	}
 
 	// assignments
@@ -147,29 +153,31 @@ func TestTagsLifecycle(t *testing.T) {
 
 func TestSecrets(t *testing.T) {
 	c := newClient(t, config.Config{TenantID: "DE", CustomerID: "1"})
-	if code, _ := c.do("POST", "/v1/secrets", `{"name":"p","type":"password","value":"weakpass"}`); code != 400 {
-		t.Fatalf("weak password accepted: %d", code)
+	if code, _ := c.do("POST", "/v1/secrets", `{"name":"p","type":"password","value":"weakpass"}`); code != 201 {
+		t.Fatalf("8-character password should be accepted: %d", code)
 	}
-	code, out := c.do("POST", "/v1/secrets", `{"name":"p","type":"password","value":"Abcdef1!@x"}`)
-	if code != 201 {
-		t.Fatalf("create: %d %v", code, out)
+	if code, _ := c.do("POST", "/v1/secrets", `{"name":"short","type":"password","value":"weak"}`); code != 400 {
+		t.Fatalf("short password should be rejected: %d", code)
+	}
+	if code, _ := c.do("POST", "/v1/secrets", `{"name":"p","type":"password","value":"weakpass"}`); code != 409 {
+		t.Fatalf("duplicate secret name should be 409: %d", code)
 	}
 	_, _ = c.do("POST", "/v1/secrets", `{"name":"k","type":"ssh","value":"ssh-ed25519 AAAA test"}`)
 
-	_, out = c.do("GET", "/v1/secrets", "")
+	_, out := c.do("GET", "/v1/secrets", "")
 	for _, d := range out["data"].([]any) {
 		if _, has := d.(map[string]any)["value"]; has {
 			t.Fatal("list leaked secret value")
 		}
 	}
 	_, out = c.do("GET", "/v1/secrets/1", "")
-	if out["data"].([]any)[0].(map[string]any)["value"] != "Abcdef1!@x" {
+	if out["data"].([]any)[0].(map[string]any)["value"] != "weakpass" {
 		t.Fatalf("get lacks value: %v", out)
 	}
-	if code, _ = c.do("GET", "/v1/secrets?type=ssh", ""); code != 200 {
+	if code, _ := c.do("GET", "/v1/secrets?type=ssh", ""); code != 200 {
 		t.Fatal(code)
 	}
-	if code, _ = c.do("DELETE", "/v1/secrets/1", ""); code != 204 {
+	if code, _ := c.do("DELETE", "/v1/secrets/1", ""); code != 204 {
 		t.Fatalf("delete: %d", code)
 	}
 }

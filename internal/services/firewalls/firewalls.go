@@ -258,6 +258,7 @@ func RulesFor(st store.Store, instanceID int64) []runtime.FirewallRule {
 		return str(docs[i]["createdDate"]) < str(docs[j]["createdDate"])
 	})
 	var out []runtime.FirewallRule
+	active := false
 	for _, d := range docs {
 		if str(d["status"]) != "active" {
 			continue
@@ -269,11 +270,28 @@ func RulesFor(st store.Store, instanceID int64) []runtime.FirewallRule {
 				break
 			}
 		}
-		if member {
-			out = append(out, storedRules(d)...)
+		if !member {
+			continue
+		}
+		active = true
+		for _, r := range storedRules(d) {
+			if isBlockAll(r) {
+				continue
+			}
+			out = append(out, r)
 		}
 	}
+	if active {
+		// Multiple firewalls combine additively: every allow from every active
+		// firewall applies, with one terminal block-all at the end.
+		out = append(out, runtime.FirewallRule{Protocol: "", Action: "drop"})
+	}
 	return out
+}
+
+// isBlockAll reports whether r is a firewall's terminal block-all rule.
+func isBlockAll(r runtime.FirewallRule) bool {
+	return r.Action == "drop" && r.Protocol == "" && len(r.DestPorts) == 0
 }
 
 // apply pushes the current rules of the instance's firewalls to the guest.
@@ -333,7 +351,7 @@ func (s *Service) view(d store.Doc) map[string]any {
 			"regionSlug": region, "regionName": in["regionName"],
 			"dataCenterSlug": region + "1", "dataCenterName": in["dataCenter"],
 		})
-		status = append(status, map[string]any{"instanceId": in["instanceId"], "status": "ok"})
+		status = append(status, map[string]any{"instanceId": in["instanceId"], "status": "ok", "errorMessage": nil})
 	}
 	out["instances"], out["instanceStatus"] = inst, status
 	return out
@@ -405,6 +423,19 @@ type createBody struct {
 	Rules       *rulesBody `json:"rules"`
 }
 
+// nameTaken reports whether another firewall already uses name. Firewall
+// names are unique and case-sensitive, like the live API.
+func (s *Service) nameTaken(name, except string) bool {
+	docs, _ := s.d.Store.List(coll)
+	for _, d := range docs {
+		if str(d["name"]) != name || str(d["firewallId"]) == except {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func checkMeta(name, desc, status *string, creating bool) string {
 	if creating && (name == nil || *name == "") {
 		return "name should not be empty"
@@ -432,6 +463,10 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := checkMeta(b.Name, b.Description, b.Status, true); m != "" {
 		httpx.Error(w, 400, m)
+		return
+	}
+	if s.nameTaken(*b.Name, "") {
+		httpx.Error(w, 409, "Entry Firewall is not unique by name = "+*b.Name)
 		return
 	}
 	rules := defaultRules()
@@ -483,6 +518,10 @@ func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := checkMeta(b.Name, b.Description, b.Status, false); m != "" {
 		httpx.Error(w, 400, m)
+		return
+	}
+	if b.Name != nil && s.nameTaken(*b.Name, id) {
+		httpx.Error(w, 409, "Entry Firewall is not unique by name = "+*b.Name)
 		return
 	}
 	if b.Name != nil {
@@ -542,11 +581,14 @@ func (s *Service) delete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if len(members(d)) > 0 {
+		httpx.Error(w, 409, "Firewall has already assigned instances and can not be deleted, please unassign them first")
+		return
+	}
 	if _, err := s.d.Store.Delete(coll, id); err != nil {
 		httpx.Error(w, 500, err.Error())
 		return
 	}
-	s.apply(r.Context(), members(d)...)
 	httpx.NoContent(w)
 }
 
@@ -574,19 +616,7 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 404, "Instance not found")
 		return
 	}
-	// Like the real API, an instance belongs to one firewall at a time.
-	all, _ := s.d.Store.List(coll)
-	for _, other := range all {
-		if str(other["firewallId"]) == fid {
-			continue
-		}
-		for _, m := range members(other) {
-			if m == iid {
-				httpx.Error(w, 409, "instance is already assigned to another firewall")
-				return
-			}
-		}
-	}
+	// An instance may belong to several firewalls; their rules combine.
 	ms := members(d)
 	for _, m := range ms {
 		if m == iid {

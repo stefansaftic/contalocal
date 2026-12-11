@@ -350,41 +350,58 @@ func TestFirewallEnforcement(t *testing.T) {
 	if len(rules) != 2 || rules[0].Protocol != "tcp" || rules[0].Action != "accept" || rules[1].Action != "drop" {
 		t.Fatalf("applied rules = %+v", rules)
 	}
-	// The same instance cannot join a second firewall.
-	_, out = c.do("POST", "/v1/firewalls", `{"name":"fw2","status":"active"}`)
+	// Multiple firewalls can be assigned; their rules combine additively.
+	rule8080 := `{"protocol":"tcp","destPorts":["8080"],"srcCidr":{"ipv4":["AnyIPv4"],"ipv6":[]},"action":"accept","status":"active"}`
+	_, out = c.do("POST", "/v1/firewalls", `{"name":"fw2","status":"active","rules":{"inbound":[`+rule8080+`]}}`)
 	fid2 := first(out)["firewallId"].(string)
-	if code, _ := c.do("POST", "/v1/firewalls/"+fid2+"/instances/"+iid, ""); code != 409 {
+	if code, _ := c.do("POST", "/v1/firewalls/"+fid2+"/instances/"+iid, ""); code != 201 {
 		t.Fatalf("second firewall: %d", code)
 	}
-	// Reinstall rebuilds the spec from the current rules.
+	rules = drv.lastFirewall()
+	if len(rules) != 3 || rules[0].DestPorts[0] != "22" || rules[1].DestPorts[0] != "8080" || rules[2].Action != "drop" {
+		t.Fatalf("merged rules = %+v", rules)
+	}
+	// Deleting an assigned firewall is rejected.
+	if code, _ := c.do("DELETE", "/v1/firewalls/"+fid, ""); code != 409 {
+		t.Fatalf("delete assigned firewall: %d", code)
+	}
+	// Reinstall rebuilds the spec from the merged rules.
 	if code, _ := c.do("PUT", path, `{"imageId":"d64d5c6c-9dda-4e38-8174-0ee282474d8a"}`); code != 200 {
 		t.Fatalf("reinstall: %d", code)
 	}
 	c.waitStatus(instID, "running")
-	if got := drv.specs["reinstall"].Firewall; len(got) != 2 || got[0].Action != "accept" {
+	if got := drv.specs["reinstall"].Firewall; len(got) != 3 || got[0].Action != "accept" {
 		t.Fatalf("reinstall spec firewall = %+v", got)
 	}
-	// Replacing the rules re-applies them (only the terminal block remains).
-	if code, _ := c.do("PUT", "/v1/firewalls/"+fid, `{"rules":{"inbound":[]}}`); code != 200 {
-		t.Fatal("put rules")
-	}
-	if rules := drv.lastFirewall(); len(rules) != 1 || rules[0].Action != "drop" {
-		t.Fatalf("after put = %+v", rules)
-	}
-	// Deactivating the firewall removes all rules from the guest.
+	// Deactivating one firewall leaves the other's rules in place.
 	if code, _ := c.do("PATCH", "/v1/firewalls/"+fid, `{"status":"inactive"}`); code != 200 {
-		t.Fatal("deactivate")
+		t.Fatal("deactivate fw1")
+	}
+	if rules := drv.lastFirewall(); len(rules) != 2 || rules[0].DestPorts[0] != "8080" || rules[1].Action != "drop" {
+		t.Fatalf("after deactivating fw1 = %+v", rules)
+	}
+	// Replacing fw2's rules re-applies them.
+	if code, _ := c.do("PUT", "/v1/firewalls/"+fid2, `{"rules":{"inbound":[`+rule+`]}}`); code != 200 {
+		t.Fatal("put fw2 rules")
+	}
+	if rules := drv.lastFirewall(); len(rules) != 2 || rules[0].DestPorts[0] != "22" || rules[1].Action != "drop" {
+		t.Fatalf("after put fw2 = %+v", rules)
+	}
+	// Deactivating the last active firewall clears the guest.
+	if code, _ := c.do("PATCH", "/v1/firewalls/"+fid2, `{"status":"inactive"}`); code != 200 {
+		t.Fatal("deactivate fw2")
 	}
 	if rules := drv.lastFirewall(); len(rules) != 0 {
-		t.Fatalf("inactive firewall still applied: %+v", rules)
+		t.Fatalf("inactive firewalls still applied: %+v", rules)
 	}
-	// Deleting it also clears the guest.
-	c.do("PATCH", "/v1/firewalls/"+fid, `{"status":"active"}`)
-	if code, _ := c.do("DELETE", "/v1/firewalls/"+fid, ""); code != 204 {
-		t.Fatal("delete")
-	}
-	if rules := drv.lastFirewall(); len(rules) != 0 {
-		t.Fatalf("deleted firewall still applied: %+v", rules)
+	// Unassign and delete both firewalls.
+	for _, f := range []string{fid, fid2} {
+		if code, _ := c.do("DELETE", "/v1/firewalls/"+f+"/instances/"+iid, ""); code != 200 {
+			t.Fatalf("unassign %s: %d", f, code)
+		}
+		if code, _ := c.do("DELETE", "/v1/firewalls/"+f, ""); code != 204 {
+			t.Fatalf("delete %s: %d", f, code)
+		}
 	}
 }
 
@@ -393,7 +410,7 @@ func TestPrivateNetworks(t *testing.T) {
 	if code, _ := c.do("POST", "/v1/private-networks", `{}`); code != 400 {
 		t.Fatalf("missing name: %d", code)
 	}
-	if code, _ := c.do("POST", "/v1/private-networks", `{"name":"x","region":"MARS"}`); code != 400 {
+	if code, _ := c.do("POST", "/v1/private-networks", `{"name":"x","region":"MARS"}`); code != 404 {
 		t.Fatalf("bad region: %d", code)
 	}
 	code, out := c.do("POST", "/v1/private-networks", `{"name":"net-a","description":"first"}`)
@@ -412,6 +429,9 @@ func TestPrivateNetworks(t *testing.T) {
 	if b["cidr"] != "10.0.4.0/22" || b["regionName"] != "United States (East)" {
 		t.Fatalf("network b: %v", b)
 	}
+	if code, _ := c.do("POST", "/v1/private-networks", `{"name":"net-a"}`); code != 409 {
+		t.Fatalf("duplicate network name should be 409: %d", code)
+	}
 	pa := fmt.Sprintf("/v1/private-networks/%.0f", a["privateNetworkId"])
 	pb := fmt.Sprintf("/v1/private-networks/%.0f", b["privateNetworkId"])
 
@@ -421,8 +441,8 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("enable private networking add-on: %d %v", code, out)
 	}
 
-	if code, _ := c.do("POST", pb+in, ""); code != 400 {
-		t.Fatalf("region mismatch should be 400, got %d", code)
+	if code, _ := c.do("POST", pb+in, ""); code != 409 {
+		t.Fatalf("region mismatch should be 409, got %d", code)
 	}
 	if code, _ := c.do("POST", pa+"/instances/1", ""); code != 404 {
 		t.Fatalf("unknown instance: %d", code)
@@ -499,6 +519,9 @@ func TestPrivateNetworks(t *testing.T) {
 		t.Fatalf("second unassign: %d", code)
 	}
 
+	if code, _ := c.do("PATCH", pa, `{"name":"net-b"}`); code != 409 {
+		t.Fatalf("rename to an existing network name should be 409: %d", code)
+	}
 	if code, _ := c.do("PATCH", pa, `{"name":"renamed"}`); code != 200 {
 		t.Fatalf("patch: %d", code)
 	}
@@ -644,6 +667,9 @@ func TestFirewalls(t *testing.T) {
 	code, out := c.do("POST", "/v1/firewalls", `{"name":"web","status":"active","rules":{"inbound":[`+rule+`]}}`)
 	if code != 201 {
 		t.Fatalf("create: %d %v", code, out)
+	}
+	if code, _ := c.do("POST", "/v1/firewalls", `{"name":"web","status":"active"}`); code != 409 {
+		t.Fatalf("duplicate firewall name should be 409: %d", code)
 	}
 	fw := first(out)
 	id := fw["firewallId"].(string)

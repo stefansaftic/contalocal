@@ -357,6 +357,12 @@ func (s *Service) find(w http.ResponseWriter, r *http.Request) (int64, store.Doc
 	return id, d, true
 }
 
+func instancePublicIP(in store.Doc) string {
+	cfg, _ := in["ipConfig"].(map[string]any)
+	v4, _ := cfg["v4"].(map[string]any)
+	return str(v4["ip"])
+}
+
 func (s *Service) ref(d store.Doc) runtime.NetworkRef {
 	return runtime.NetworkRef{ID: int64(d["privateNetworkId"].(float64)), CIDR: str(d["cidr"])}
 }
@@ -405,17 +411,45 @@ type body struct {
 	Description *string `json:"description"`
 }
 
-func (b body) validate(requireName bool) string {
-	if b.Name == nil && requireName {
-		return "name should not be empty"
-	}
-	if b.Name != nil && (len(*b.Name) < 1 || len(*b.Name) > 255) {
-		return "name must be between 1 and 255 characters"
+func (b body) validate(requireName bool) []string {
+	var out []string
+	if b.Name == nil {
+		if requireName {
+			out = append(out,
+				"name must be shorter than or equal to 255 characters",
+				"name must be longer than or equal to 1 characters",
+				"name must be a string",
+			)
+		}
+	} else {
+		name := *b.Name
+		if len(name) > 255 {
+			out = append(out, "name must be shorter than or equal to 255 characters")
+		}
+		if len(name) < 1 {
+			out = append(out, "name must be longer than or equal to 1 characters")
+		}
 	}
 	if b.Description != nil && len(*b.Description) > 255 {
-		return "description must be at most 255 characters"
+		out = append(out, "description must be shorter than or equal to 255 characters")
 	}
-	return ""
+	return out
+}
+
+// nameTaken reports whether another network already uses name. Network names
+// are unique and case-sensitive, like the live API.
+func (s *Service) nameTaken(name string, except int64) bool {
+	docs, _ := s.d.Store.List(catalog.CollNetworks)
+	for _, d := range docs {
+		if str(d["name"]) != name {
+			continue
+		}
+		if id, ok := d["privateNetworkId"].(float64); ok && int64(id) == except {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (s *Service) create(w http.ResponseWriter, r *http.Request) {
@@ -424,8 +458,8 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(true); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(true); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
 		return
 	}
 	region := "EU"
@@ -434,7 +468,11 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request) {
 	}
 	reg, ok := regions[region]
 	if !ok {
-		httpx.Error(w, 400, "unknown region "+region)
+		httpx.Error(w, 404, "No datacenter found by region = '"+region+"'")
+		return
+	}
+	if s.nameTaken(*b.Name, 0) {
+		httpx.Error(w, 409, "Entry Private Network is not unique by name = "+*b.Name)
 		return
 	}
 	n, err := s.d.Store.NextID(catalog.CollNetworks)
@@ -485,8 +523,12 @@ func (s *Service) patch(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, err.Error())
 		return
 	}
-	if m := b.validate(false); m != "" {
-		httpx.Error(w, 400, m)
+	if msgs := b.validate(false); len(msgs) > 0 {
+		httpx.ErrorMessages(w, 400, msgs)
+		return
+	}
+	if b.Name != nil && s.nameTaken(*b.Name, id) {
+		httpx.Error(w, 409, "Entry Private Network is not unique by name = "+*b.Name)
 		return
 	}
 	if b.Name != nil {
@@ -526,14 +568,15 @@ func (s *Service) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) instance(w http.ResponseWriter, r *http.Request) (int64, store.Doc, bool) {
-	iid, err := strconv.ParseInt(r.PathValue("instanceId"), 10, 64)
+	raw := r.PathValue("instanceId")
+	iid, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
-		httpx.Error(w, 404, "Instance not found")
+		httpx.Error(w, 404, "Entry Instance not found by instanceId = "+raw)
 		return 0, nil, false
 	}
 	in, ok, _ := s.d.Store.Get(catalog.CollInstances, key(iid))
 	if !ok {
-		httpx.Error(w, 404, "Instance not found")
+		httpx.Error(w, 404, "Entry Instance not found by instanceId = "+raw)
 		return 0, nil, false
 	}
 	return iid, in, true
@@ -559,7 +602,8 @@ func (s *Service) assign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in["region"] != n["region"] {
-		httpx.Error(w, 400, fmt.Sprintf("instance is in region %v but the private network is in region %v", in["region"], n["region"]))
+		httpx.Error(w, 409, fmt.Sprintf("Instance %s (%s) is not in the same region as the private network %s (%d). Please contact support to resolve this issue.",
+			str(in["name"]), instancePublicIP(in), str(n["name"]), pid))
 		return
 	}
 	switch str(in["status"]) {
@@ -634,7 +678,7 @@ func (s *Service) unassign(w http.ResponseWriter, r *http.Request) {
 	}
 	iid, err := strconv.ParseInt(r.PathValue("instanceId"), 10, 64)
 	if err != nil {
-		httpx.Error(w, 404, "Instance not found")
+		httpx.Error(w, 404, "Entry Instance not found by instanceId = "+r.PathValue("instanceId"))
 		return
 	}
 	ms, kept, found := members(n), []int64{}, false
@@ -646,7 +690,7 @@ func (s *Service) unassign(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		httpx.Error(w, 404, "instance is not assigned to this private network")
+		httpx.Error(w, 404, fmt.Sprintf("Entry instance %d is not assigned to private network %d", iid, pid))
 		return
 	}
 	if memberStatus(n, iid) == "ok" {
